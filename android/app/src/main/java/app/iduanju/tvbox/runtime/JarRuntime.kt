@@ -173,6 +173,14 @@ class JarRuntime(
         if (PRELOAD_NATIVE_LIBS) preloadNativeLibraries(jar, ref)
         // Some guarded jars derive the database path from the real data dir instead of getDatabasePath().
         runCatching { File(ctx.applicationInfo.dataDir, "databases").mkdirs() }
+        // …and they open that database read-write (no CREATE flag), expecting the host (TVBox) to have made it.
+        runCatching {
+            val db = File(sandboxRoot, "databases/tv")
+            if (!db.isFile) {
+                db.parentFile?.mkdirs()
+                android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(db, null).close()
+            }
+        }
         val init = try {
             loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java)
         } catch (_: Throwable) {
