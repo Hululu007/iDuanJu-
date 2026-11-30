@@ -208,19 +208,25 @@ async function detailOf(slug) {
 
 export default {
   async home() {
+    const failure = { error: null };
     let cats = [];
     try {
       cats = await categories();
     } catch (e) {
+      failure.error = e;
       cats = [];
     }
     let items = [];
     try {
       items = (await catalog(1, "", "")).items;
     } catch (e) {
+      if (!failure.error) failure.error = e;
       items = [];
     }
-    if (cats.length === 0 && items.length === 0) throw host.error("E_PARSE", "MissAV 首页没有取到任何内容");
+    if (cats.length === 0 && items.length === 0) {
+      if (failure.error) throw failure.error;
+      throw host.error("E_PARSE", "MissAV 首页没有取到任何内容");
+    }
     return { categories: cats.length ? cats : [{ id: "new", name: "最新" }], items: items };
   },
 
