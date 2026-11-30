@@ -159,7 +159,10 @@ class JarRuntime(
      * Falls back to the real application context when a jar insists on `(Application) context`.
      */
     private fun initJar(jar: File, ref: SpiderRef, loader: ClassLoader) {
-        preloadNativeLibraries(jar, ref)
+        // Guarded jars unpack their own assets (ftyshinidie.guard + ftyguard_vN.so) once they get a working
+        // Context, so pre-loading the .so from here only makes JNI_OnLoad run in the wrong layout (JNI_ERR).
+        // Keep the helper for jars that expect the host to load their libs, but do not run it unconditionally.
+        if (PRELOAD_NATIVE_LIBS) preloadNativeLibraries(jar, ref)
         val init = try {
             loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java)
         } catch (_: Throwable) {
@@ -403,6 +406,8 @@ class JarRuntime(
     companion object {
         private const val TAG = "TVBoxJar"
         private const val FRESH_MS = 12 * 3600_000L
+        /** Guarded jars load their own JNI libraries; flip this only for jars that expect the host to do it. */
+        private const val PRELOAD_NATIVE_LIBS = false
         private val MD5 = Regex("[0-9a-f]{32}")
 
         /** Scans a JAR/ZIP payload for bundled native `.so` libraries or ELF binaries. */
