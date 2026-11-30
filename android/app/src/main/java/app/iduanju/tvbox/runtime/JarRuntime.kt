@@ -84,6 +84,14 @@ class SandboxedJarContext(
         FileOutputStream(getFileStreamPath(name), (mode and MODE_APPEND) != 0)
     override fun deleteFile(name: String): Boolean = getFileStreamPath(name).delete()
     override fun fileList(): Array<String> = filesDir.list() ?: emptyArray()
+
+    // Guarded jars (饭太硬) open a SQLite database during Init; without a database path inside the cage the
+    // parent directory does not exist yet and SQLiteDatabase.openDatabase() dies with SQLITE_CANTOPEN.
+    override fun getDatabasePath(name: String): File = File(mkdir(File(sandboxRoot, "databases")), safeName(name))
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: android.database.sqlite.SQLiteDatabase.CursorFactory?): android.database.sqlite.SQLiteDatabase =
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name), factory)
+    override fun databaseList(): Array<String> = File(sandboxRoot, "databases").list() ?: emptyArray()
+    override fun deleteDatabase(name: String): Boolean = android.database.sqlite.SQLiteDatabase.deleteDatabase(getDatabasePath(name))
 }
 
 /**
@@ -163,6 +171,8 @@ class JarRuntime(
         // Context, so pre-loading the .so from here only makes JNI_OnLoad run in the wrong layout (JNI_ERR).
         // Keep the helper for jars that expect the host to load their libs, but do not run it unconditionally.
         if (PRELOAD_NATIVE_LIBS) preloadNativeLibraries(jar, ref)
+        // Some guarded jars derive the database path from the real data dir instead of getDatabasePath().
+        runCatching { File(ctx.applicationInfo.dataDir, "databases").mkdirs() }
         val init = try {
             loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java)
         } catch (_: Throwable) {
