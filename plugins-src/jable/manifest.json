@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "app.iduanju.jable",
+  "name": "Jable",
+  "version": "1.0.0",
+  "author": { "name": "feyakit", "contact": "https://github.com/feyakit/iDuanJu" },
+  "description": "Jable 视频站：热门/最新/分类/搜索/详情，取 HLS 直链（需可访问站点的网络，站点有 Cloudflare 验证）",
+  "type": "video",
+  "adult": true,
+  "language": "zh",
+  "minAppVersion": "1.0.0",
+  "entry": "main.js",
+  "permissions": {
+    "http": ["jable.tv"],
+    "media": ["*.jable.tv", "*.jablecdn.com", "*.javhdo.com"],
+    "cloudflare": true
+  },
+  "capabilities": ["home", "category", "search", "detail", "play"],
+  "settings": [
+    {
+      "key": "mirror",
+      "name": "站点域名",
+      "type": "select",
+      "default": "https://jable.tv",
+      "options": ["https://jable.tv"]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 package app.iduanju.tvbox.runtime
 
+import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.SharedPreferences
 import app.iduanju.core.tvbox.JarHost
 import app.iduanju.core.tvbox.NetRequest
@@ -40,7 +40,15 @@ import java.util.zip.ZipInputStream
 class SandboxedJarContext(
     base: Context,
     val sandboxRoot: File,
-) : ContextWrapper(base.applicationContext ?: base) {
+) : Application() {
+
+    init {
+        // A real Application instance (attached to the app's base context) so jars that do
+        // `(Application) context` or `getApplicationContext()` are satisfied, while the overrides
+        // below still confine every directory a jar can reach into the cage.
+        runCatching { attachBaseContext(base.applicationContext ?: base) }
+            .onFailure { android.util.Log.w("TVBoxJar", "sandbox attachBaseContext failed", it) }
+    }
 
     private fun mkdir(dir: File): File = dir.apply { if (!exists()) mkdirs() }
     private fun safeName(raw: String): String =
@@ -90,6 +98,9 @@ class JarRuntime(
     private val dir = File(ctx.filesDir, "tvbox/jar")
     private val sandboxRoot = File(ctx.filesDir, "tvbox/jar-sandbox")
     val sandboxContext: Context = SandboxedJarContext(ctx, sandboxRoot)
+    // com.github.catvod.Init is already pointed at this cage by TVBoxStore.init, so jars reading
+    // Init.context() get the same sandboxed (and Application-typed) context as Init.init does.
+
     private val loaded = ConcurrentHashMap<String, Loaded>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val stale = ConcurrentHashMap.newKeySet<String>()
@@ -137,9 +148,77 @@ class JarRuntime(
             if (old != null && old.file == file) return old
             val loader = JarLoader(file.path, sandboxContext.codeCacheDir.path, JarRuntime::class.java.classLoader!!)
             Thread.currentThread().contextClassLoader = loader
-            try { loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java).invoke(null, sandboxContext) } catch (_: ClassNotFoundException) {} catch (_: NoSuchMethodException) {} catch (e: Throwable) { android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e) }
+            initJar(file, ref, loader)
             val proxy = try { loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java) } catch (_: Throwable) { null }
             return Loaded(loader, file, proxy).also { loaded[ref.id] = it }
+        }
+    }
+
+    /**
+     * `Init.init(context)` of the jar, plus the JNI libraries guarded jars carry under `assets/`.
+     * Falls back to the real application context when a jar insists on `(Application) context`.
+     */
+    private fun initJar(jar: File, ref: SpiderRef, loader: ClassLoader) {
+        preloadNativeLibraries(jar, ref)
+        val init = try {
+            loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java)
+        } catch (_: Throwable) {
+            return
+        }
+        try {
+            init.invoke(null, sandboxContext)
+            return
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e)
+            if (e.targetException !is ClassCastException) return
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e)
+            return
+        }
+        val real: Context = ctx.applicationContext ?: ctx
+        runCatching { init.invoke(null, real) }
+            .onFailure { android.util.Log.w(TAG, "jar init retry failed: ${SpiderErrors.text(it)}", it) }
+    }
+
+    /** Guarded jars (饭太硬 `csp_*Guard`) ship `ftyguard_v7/v8.so`; load this ABI's copy before the jar runs. */
+    private fun preloadNativeLibraries(jar: File, ref: SpiderRef) {
+        if (blockNativeSo()) return
+        val is64 = android.os.Process.is64Bit()
+        val dir = File(ctx.filesDir, "tvbox/jar-lib/" + ref.id.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        val loaded = ArrayList<File>()
+        runCatching {
+            java.util.zip.ZipFile(jar).use { zip ->
+                for (entry in zip.entries()) {
+                    val lower = entry.name.lowercase(Locale.ROOT)
+                    if (entry.isDirectory || !lower.endsWith(".so") || !abiMatches(lower, is64)) continue
+                    val out = File(dir, entry.name.substringAfterLast('/'))
+                    if (!out.isFile || out.length() != entry.size) {
+                        dir.mkdirs()
+                        zip.getInputStream(entry).use { input -> FileOutputStream(out).use { input.copyTo(it) } }
+                    }
+                    runCatching { if (!out.setReadOnly()) out.setWritable(false, false) }
+                    loaded += out
+                }
+            }
+        }.onFailure { android.util.Log.w(TAG, "jar native scan failed: ${SpiderErrors.text(it)}", it) }
+        for (lib in loaded.sortedBy { it.name }) {
+            runCatching { System.load(lib.absolutePath) }
+                .onSuccess { android.util.Log.i(TAG, "jar native loaded: ${lib.name}") }
+                .onFailure { android.util.Log.w(TAG, "jar native load failed: ${lib.name}: ${SpiderErrors.text(it)}", it) }
+        }
+    }
+
+    private fun abiMatches(lowerPath: String, is64: Boolean): Boolean = when {
+        lowerPath.contains("/arm64-v8a/") || lowerPath.contains("/arm64/") -> is64
+        lowerPath.contains("/armeabi-v7a/") || lowerPath.contains("/armeabi/") || lowerPath.contains("/armv7/") -> !is64
+        lowerPath.contains("/x86_64/") || lowerPath.contains("/x86/") -> false
+        else -> {
+            val name = lowerPath.substringAfterLast('/')
+            when {
+                Regex("(^|[^a-z0-9])v8([^0-9]|$)").containsMatchIn(name) -> is64
+                Regex("(^|[^a-z0-9])v7([^0-9]|$)").containsMatchIn(name) -> !is64
+                else -> true
+            }
         }
     }
 
