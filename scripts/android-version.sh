@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 按 RELEASE.md 的版本规则读写 Android 版本号（不需要 Android SDK，可在任意机器上跑）。
+# 按 RELEASE.md 的版本规则读写版本号（Android + iOS 同步；不需要 Android SDK，可在任意机器上跑）。
 #
 #   scripts/android-version.sh --check                 # 只校验：versionName/versionCode 与规则是否一致
 #   scripts/android-version.sh 1.0.5.1                 # 写 versionName=1.0.5.1-android / versionCode=1051
@@ -15,6 +15,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 GRADLE="$ROOT/android/app/build.gradle.kts"
 README="$ROOT/android/README.md"
+IOS_PROJECT="$ROOT/project.yml"
 
 mode=write
 dry=0
@@ -36,6 +37,9 @@ done
 cur_code=$(sed -n -E 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' "$GRADLE" | head -1)
 cur_name=$(sed -n -E 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' "$GRADLE" | head -1)
 [ -n "$cur_code" ] && [ -n "$cur_name" ] || { echo "解析不了 $GRADLE 里的 versionCode/versionName" >&2; exit 1; }
+
+ios_marketing=$(sed -n -E 's/^[[:space:]]*MARKETING_VERSION: "([^"]+)".*/\1/p' "$IOS_PROJECT" 2>/dev/null | head -1)
+ios_build=$(sed -n -E 's/^[[:space:]]*CURRENT_PROJECT_VERSION: "([^"]+)".*/\1/p' "$IOS_PROJECT" 2>/dev/null | head -1)
 
 cur_version=${cur_name%-android}
 case "$cur_version" in
@@ -60,6 +64,15 @@ check_version() {
 if [ "$mode" = check ]; then
   check_version "$cur_version"
   printf 'versionName=%s  versionCode=%s\n' "$cur_name" "$cur_code"
+  printf 'iOS  project.yml MARKETING_VERSION=%s  CURRENT_PROJECT_VERSION=%s\n' "${ios_marketing:-?}" "${ios_build:-?}"
+  if [ -n "$ios_marketing" ] && [ "$ios_marketing" != "$cur_version" ]; then
+    echo "iOS 版本没跟上 Android：project.yml 是 $ios_marketing，Android 是 $cur_version。请运行 scripts/android-version.sh $cur_version" >&2
+    exit 1
+  fi
+  if [ -n "$ios_build" ] && [ "$ios_build" != "$cur_code" ]; then
+    echo "iOS build 号没跟上 Android：project.yml 是 $ios_build，Android versionCode 是 $cur_code。" >&2
+    exit 1
+  fi
   printf '触发 tag：v%s（CI 会另发 v%s-android）\n' "$cur_version" "$cur_version"
   if [ $(( cur_code % 10 )) -ne "$cur_suffix" ]; then
     echo "versionCode $cur_code 不满足新规则（应为 上游 code*10 + 后缀 $cur_suffix，例如 1050），" >&2
@@ -121,4 +134,10 @@ sed -i -E "s/^([[:space:]]*)versionName = \"[^\"]*\"/\1versionName = \"$new_name
 if [ -f "$README" ]; then
   sed -i -E "s/当前版本：\*\*[^*]+\*\*/当前版本：**$new_name ($code)**/" "$README"
 fi
-echo "已写入 android/app/build.gradle.kts$( [ -f "$README" ] && echo ' 与 android/README.md' )"
+# iOS 跟同一套号：MARKETING_VERSION = 版本号，CURRENT_PROJECT_VERSION = versionCode
+# （scripts/package.sh 从这里读版本，产物名 iDuanJu-<版本>-unsigned.ipa）
+if [ -f "$IOS_PROJECT" ]; then
+  sed -i -E "s/^([[:space:]]*MARKETING_VERSION: )\"[^\"]*\"/\1\"$new_version\"/" "$IOS_PROJECT"
+  sed -i -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION: )\"[^\"]*\"/\1\"$code\"/" "$IOS_PROJECT"
+fi
+echo "已写入 android/app/build.gradle.kts$( [ -f "$README" ] && echo ' 与 android/README.md' )$( [ -f "$IOS_PROJECT" ] && echo ' 与 project.yml（iOS）' )"

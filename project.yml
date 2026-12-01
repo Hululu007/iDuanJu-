@@ -1,6 +1,8 @@
 name: STV
 options:
-  bundleIdPrefix: com.local
+  # iOS identity belongs to this fork, matching the Android applicationId (app.iduanju).
+  # Changing it again makes iOS treat the app as a brand-new app: users must export .idjbackup from the old one.
+  bundleIdPrefix: app.iduanju
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
@@ -39,10 +41,11 @@ targets:
       - package: MPVKit
         product: MPVKit
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.local.STV
+      PRODUCT_BUNDLE_IDENTIFIER: app.iduanju
       GENERATE_INFOPLIST_FILE: YES
-      MARKETING_VERSION: "1.0.5"
-      CURRENT_PROJECT_VERSION: "6"
+      # Version follows RELEASE.md: marketing version mirrors android versionName, build == versionCode.
+      MARKETING_VERSION: "1.0.5.1"
+      CURRENT_PROJECT_VERSION: "1051"
       SWIFT_EMIT_LOC_STRINGS: YES
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -65,6 +68,8 @@ targets:
       path: STV/Info.plist
       properties:
         CFBundleDisplayName: i短剧
+        # PRODUCT_NAME is still the Xcode target name (STV); the user-visible and system-facing name is Chinese.
+        CFBundleName: i短剧
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIFileSharingEnabled: true
@@ -108,7 +113,7 @@ targets:
       - target: STV
     settings:
       GENERATE_INFOPLIST_FILE: YES
-      PRODUCT_BUNDLE_IDENTIFIER: com.local.STVTests
+      PRODUCT_BUNDLE_IDENTIFIER: app.iduanju.tests
   STVUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -118,7 +123,7 @@ targets:
       - target: STV
     settings:
       GENERATE_INFOPLIST_FILE: YES
-      PRODUCT_BUNDLE_IDENTIFIER: com.local.STVUITests
+      PRODUCT_BUNDLE_IDENTIFIER: app.iduanju.uitests
       TEST_TARGET_NAME: STV
 schemes:
   STV:

@@ -241,11 +241,11 @@ jobs:
           with zipfile.ZipFile(ipa) as archive:
               assert archive.testzip() is None, 'Corrupt IPA'
               info = plistlib.loads(archive.read('Payload/STV.app/Info.plist'))
-              assert info['CFBundleIdentifier'] == 'com.local.STV'
+              assert info['CFBundleIdentifier'] == 'app.iduanju'
               assert 'iPhoneOS' in info['CFBundleSupportedPlatforms']
               assert archive.getinfo('Payload/STV.app/STV').file_size > 0
           ios_version, ios_build = info['CFBundleShortVersionString'], info['CFBundleVersion']
-          assert re.fullmatch(r'\d+\.\d+(?:\.\d+)?', ios_version)
+          assert re.fullmatch(r'\d+\.\d+(?:\.\d+){0,2}', ios_version)
           assert re.fullmatch(r'\d+', ios_build)
 
           suffix_match = re.match(r'^v\d+(?:\.\d+)*(?:b\d+)?-([a-zA-Z0-9][a-zA-Z0-9._-]*)$', pushed_tag)

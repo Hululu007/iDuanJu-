@@ -1,12 +1,13 @@
 #!/bin/bash
 # Unsigned Release packages for sideloading (AltStore / Sideloadly re-sign on install).
-#   scripts/package.sh [outdir]   → STV-<ver>-unsigned.ipa  +  STV-<ver>-simulator.app.zip
+#   scripts/package.sh [outdir]   → iDuanJu-<ver>-unsigned.ipa  +  iDuanJu-<ver>-simulator.app.zip
 # Version comes from project.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-$PWD/dist}"
-VER=$(awk -F'"' '/MARKETING_VERSION/{print $2; exit}' project.yml)
-BUILD=$(awk -F'"' '/CURRENT_PROJECT_VERSION/{print $2; exit}' project.yml)
+VER=$(awk -F'"' '/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"/{print $2; exit}' project.yml)
+BUILD=$(awk -F'"' '/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"/{print $2; exit}' project.yml)
+[[ -n "$VER" && -n "$BUILD" ]] || { echo "解析不了 project.yml 里的 MARKETING_VERSION / CURRENT_PROJECT_VERSION" >&2; exit 1; }
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 LOG_DIR="${STV_BUILD_LOG_DIR:-$OUT/logs}"
@@ -36,11 +37,11 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/Payload"
 cp -R DerivedDataRelease/Build/Products/Release-iphoneos/STV.app "$STAGE/Payload/"
-NAME="${STV_PKG_NAME:-${VER}b${BUILD}}"
-IPA="$OUT/STV-$NAME-unsigned.ipa"
+NAME="${STV_PKG_NAME:-$VER}"
+IPA="$OUT/iDuanJu-$NAME-unsigned.ipa"
 rm -f "$IPA"; (cd "$STAGE" && zip -qry "$IPA" Payload)
 if [[ "${STV_BUILD_SIMULATOR:-1}" == "1" || "${STV_RUN_TESTS:-0}" == "1" ]]; then
-  SIMZIP="$OUT/STV-$NAME-simulator.app.zip"
+  SIMZIP="$OUT/iDuanJu-$NAME-simulator.app.zip"
   rm -f "$SIMZIP"; (cd DerivedDataRelease/Build/Products/Release-iphonesimulator && zip -qry "$SIMZIP" STV.app)
   shasum -a 256 "$SIMZIP"
 fi
