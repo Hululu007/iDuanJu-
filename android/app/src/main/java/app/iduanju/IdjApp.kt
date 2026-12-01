@@ -59,6 +59,7 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         settings = SettingsStore(this)
         // 「DNS 加密解析」默认开：启动时把用户设置推给 DoH 解析器（只影响 OkHttp 请求）
         app.iduanju.core.net.DohDns.enabled = settings.dnsOverHttps
+        app.iduanju.core.net.DohDns.logger = { line -> android.util.Log.println(android.util.Log.INFO, "DohDns", line) }
         contentFilter = app.iduanju.data.ContentFilterStore(this).also { it.apply() }
         app.iduanju.core.novel.NovelSources.configureStorage(filesDir)
         // One cookie pool + one verified-identity registry for every source: a clearance earned once is reused

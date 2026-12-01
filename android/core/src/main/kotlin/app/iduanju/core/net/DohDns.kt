@@ -1,6 +1,5 @@
 package app.iduanju.core.net
 
-import android.util.Log
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -31,8 +30,7 @@ object DohDns : Dns {
     @Volatile
     var enabled: Boolean = true
 
-    private const val TAG = "DohDns"
-    private const val TTL_OK_MS = 5 * 60_000L
+        private const val TTL_OK_MS = 5 * 60_000L
     private const val TTL_FALLBACK_MS = 60_000L
     private const val TTL_FAIL_MS = 60_000L
 
@@ -75,6 +73,19 @@ object DohDns : Dns {
 
     private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
+    /**
+     * 日志出口：core 是纯 JVM 模块（不能引用 android.util.Log），App 层注入一个写 logcat 的实现；
+     * 没注入时打到 stdout（Android 上会出现在 logcat 的 System.out 里）。
+     */
+    @Volatile
+    var logger: ((String) -> Unit)? = null
+
+    private fun log(level: String, msg: String) {
+        val line = "[$level] $msg"
+        val sink = logger
+        if (sink != null) sink(line) else println("DohDns $line")
+    }
+
     /** 测试/诊断用：最近一次真实走 DoH 用的服务商。 */
     @Volatile
     var lastProvider: String = ""
@@ -111,7 +122,7 @@ object DohDns : Dns {
         if (!viaDoh.isNullOrEmpty()) {
             cache[key] = Entry(viaDoh, now + TTL_OK_MS, true, null)
             lastLookupWasDoh = true
-            Log.i(TAG, "$hostname → ${viaDoh.joinToString(",") { it.hostAddress.orEmpty() }} via $lastProvider")
+            log("I", "$hostname → ${viaDoh.joinToString(",") { it.hostAddress.orEmpty() }} via $lastProvider")
             return viaDoh
         }
 
@@ -120,12 +131,12 @@ object DohDns : Dns {
         if (!viaSystem.isNullOrEmpty()) {
             cache[key] = Entry(viaSystem, now + TTL_FALLBACK_MS, false, null)
             lastLookupWasDoh = false
-            Log.w(TAG, "$hostname DoH 未给出可用答案（${dohErr ?: "空应答"}），回落系统 DNS → ${viaSystem.joinToString(",") { it.hostAddress.orEmpty() }}")
+            log("W", "$hostname DoH 未给出可用答案（${dohErr ?: "空应答"}），回落系统 DNS → ${viaSystem.joinToString(",") { it.hostAddress.orEmpty() }}")
             return viaSystem
         }
         cache[key] = Entry(emptyList(), now + TTL_FAIL_MS, false, "系统与 DoH 均解析失败")
         lastLookupWasDoh = false
-        Log.w(TAG, "$hostname 系统与 DoH 均解析失败（${dohErr ?: "空应答"}）")
+        log("W", "$hostname 系统与 DoH 均解析失败（${dohErr ?: "空应答"}）")
         throw UnknownHostException("$hostname：系统与 DoH 均解析失败")
     }
 
