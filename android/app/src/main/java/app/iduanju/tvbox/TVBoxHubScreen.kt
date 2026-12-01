@@ -209,7 +209,7 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
         LaunchedEffect(pane) { pane.show(null) }
         val items = home?.items.orEmpty()
         val grid = remember { LazyGridState() }
-        PinGridToTop(grid)
+        PinGridToTop(grid, "推荐")
         PosterGrid(grid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) { ContinueRow(onPlay) }
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
@@ -220,7 +220,7 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
         val list = pane.list(pane.category, pane.picked(pane.category))
         LaunchedEffect(list) { pane.show(list) }
         val grid = remember { LazyGridState() }
-        PinGridToTop(grid)
+        PinGridToTop(grid, site.site.name + "/" + pane.category)
         key(list) { PagedList(list, open, grid) }
     }
     filterFor?.let { tid -> FilterSheet(pane, tid) { filterFor = null } }
@@ -229,13 +229,22 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
 /**
  * Opens a grid at its top, after the layout can take the request. `requestScrollToItem` is only honoured by a
  * measure that happens while the grid is attached, so resetting the pane's state on the chip click did nothing:
- * the new tab's grid is measured a frame later and kept the offset of the tab before it.
+ * the new tab's grid is measured a frame later and kept the offset of the tab before it. A fresh state alone is
+ * not enough either (the first entry still lands ~150 px down on the phone), so this holds the grid at the top
+ * for the first frames of a tab and logs what it saw (`adb logcat -s tvbox-grid`).
  */
 @Composable
-private fun PinGridToTop(grid: LazyGridState) {
+private fun PinGridToTop(grid: LazyGridState, tag: String) {
     LaunchedEffect(grid) {
         snapshotFlow { grid.layoutInfo.totalItemsCount }.first { it > 0 }
-        if (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0) grid.scrollToItem(0)
+        repeat(4) { frame ->
+            if (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0) {
+                android.util.Log.i("tvbox-grid", "$tag frame$frame index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}")
+                grid.scrollToItem(0)
+            }
+            withFrameNanos { }
+        }
+        android.util.Log.i("tvbox-grid", "$tag settled index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}")
     }
 }
 
