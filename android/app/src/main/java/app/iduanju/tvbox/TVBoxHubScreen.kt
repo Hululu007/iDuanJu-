@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -203,12 +204,12 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
             Spacer(Modifier.width(16.dp))
         }
     }
-    // Each tab keeps the items (in the pane) but never the scroll: a state of its own per entry, pinned to the top
-    // once the first row is laid out, so switching tabs cannot land half way down a category.
+    // The items live in the pane, the scroll does not: one grid state per category, held at the top while the list
+    // is still being filled in (see PinGridToTop).
     if (pane.category.isEmpty()) {
         LaunchedEffect(pane) { pane.show(null) }
         val items = home?.items.orEmpty()
-        val grid = remember { LazyGridState() }
+        val grid = remember(pane) { LazyGridState() }
         PinGridToTop(grid, "推荐")
         PosterGrid(grid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) { ContinueRow(onPlay) }
@@ -219,7 +220,9 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
     } else {
         val list = pane.list(pane.category, pane.picked(pane.category))
         LaunchedEffect(list) { pane.show(list) }
-        val grid = remember { LazyGridState() }
+        // remember(list): one grid state per category. With a bare remember, 电影 → 剧集 kept the same state and the
+        // new list inherited the previous index/offset, so the first row started half way down after the refresh.
+        val grid = remember(list) { LazyGridState() }
         PinGridToTop(grid, site.site.name + "/" + pane.category)
         key(list) { PagedList(list, open, grid) }
     }
@@ -227,30 +230,32 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
 }
 
 /**
- * Opens a grid at its top, after the layout can take the request. `requestScrollToItem` is only honoured by a
- * measure that happens while the grid is attached, so resetting the pane's state on the chip click did nothing:
- * the new tab's grid is measured a frame later and kept the offset of the tab before it. A fresh state alone is
- * not enough either (the first entry still lands ~150 px down on the phone), so this holds the grid at the top
- * for the first frames of a tab.
+ * Holds a tab at its top while its list is being filled in, and hands over as soon as the user drags it.
  *
- * The per-frame trace is debug-only (`adb logcat -s tvbox-grid` on a debug build); release builds stay quiet.
+ * Counting frames was not enough: on the phone the grid is pushed to index 63 / offset 220 a few frames after
+ * entry, and a category that is still loading replaces its items afterwards (电影 → 剧集 "刷新一下"), which the
+ * list then inherits as an offset. Watching the layout catches both, and the drag check keeps the pin from
+ * fighting the user.
+ *
+ * Trace: `adb logcat -s tvbox-grid` (at most 12 lines per tab entry).
  */
-private inline fun tvboxGridTrace(msg: () -> String) {
-    if (app.iduanju.BuildConfig.DEBUG) android.util.Log.d("tvbox-grid", msg())
-}
+private inline fun tvboxGridTrace(msg: () -> String) = android.util.Log.i("tvbox-grid", msg())
 
 @Composable
 private fun PinGridToTop(grid: LazyGridState, tag: String) {
+    var takenOver by remember(grid) { mutableStateOf(false) }
+    val dragging by grid.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(grid, dragging) { if (dragging) takenOver = true }
     LaunchedEffect(grid) {
-        snapshotFlow { grid.layoutInfo.totalItemsCount }.first { it > 0 }
-        repeat(4) { frame ->
-            if (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0) {
-                tvboxGridTrace { "$tag frame$frame index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}" }
-                grid.scrollToItem(0)
+        var n = 0
+        snapshotFlow { listOf(grid.layoutInfo.totalItemsCount, grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset) }
+            .collect { s ->
+                if (n++ < 12) tvboxGridTrace { "$tag #$n items=${s[0]} index=${s[1]} offset=${s[2]} takenOver=$takenOver" }
+                if (!takenOver && s[0] > 0 && (s[1] != 0 || s[2] != 0)) {
+                    tvboxGridTrace { "$tag #$n pin index=${s[1]} offset=${s[2]} items=${s[0]}" }
+                    grid.scrollToItem(0)
+                }
             }
-            withFrameNanos { }
-        }
-        tvboxGridTrace { "$tag settled index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}" }
     }
 }
 
