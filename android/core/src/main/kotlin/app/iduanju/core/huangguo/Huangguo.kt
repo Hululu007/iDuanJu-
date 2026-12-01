@@ -180,7 +180,7 @@ class HuangguoClient(private val dir: File? = null, private val prefs: MutableMa
         fun blocked(vararg texts: String?): Boolean { val t = texts.filterNotNull(); return ContentFilter.isBlocked(t) || t.any { s -> nonConsent.any { s.contains(it, ignoreCase = true) } } }
     }
 
-    private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).cookieJar(object : okhttp3.CookieJar {
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(20, TimeUnit.SECONDS).cookieJar(object : okhttp3.CookieJar {
         // Only the challenged hosts share the WebView jar; mirrors / API hosts keep the old cookie-less behaviour.
         override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) { if (isCFHost(url.host)) cfCookies.saveFromResponse(url, cookies) }
         override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> = if (isCFHost(url.host)) cfCookies.loadForRequest(url) else emptyList()
@@ -190,7 +190,7 @@ class HuangguoClient(private val dir: File? = null, private val prefs: MutableMa
     fun userAgent(url: String): String = if (isCFHost(runCatching { java.net.URI(url).host }.getOrNull())) prefs[cfUAKey]?.takeIf { it.isNotBlank() } ?: UA else UA
     fun rememberVerifiedUA(ua: String) { if (ua.isNotBlank()) prefs[cfUAKey] = ua; cache.clear() }
     fun clearVerification() { prefs.remove(cfUAKey); cache.clear() }
-    private val probeHttp = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
+    private val probeHttp = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(8, TimeUnit.SECONDS).build()
     @Volatile private var aiBase: String? = prefs["stv.huangguo.aiBase"]?.takeIf { it.isNotBlank() }
     private val cache = ConcurrentHashMap<String, Pair<Long, String>>()
     @Volatile var fixture: ((String) -> String?)? = null

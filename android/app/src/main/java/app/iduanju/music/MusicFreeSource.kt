@@ -327,7 +327,7 @@ class MusicFreePluginStore(private val context: Context) {
 object MusicFreeRuntime {
     @Volatile private var qjsLoaded = false
 
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
+    val httpClient: OkHttpClient = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)

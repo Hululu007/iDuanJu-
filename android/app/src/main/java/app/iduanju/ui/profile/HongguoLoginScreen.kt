@@ -108,7 +108,7 @@ private const val BASE_LOGIN_STYLE_CSS =
 private val VIEWPORT_META_RE = Regex("<meta\\b[^>]*\\bname\\s*=\\s*[\"']?viewport[\"']?[^>]*>", RegexOption.IGNORE_CASE)
 private val HEAD_OPEN_RE = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
 
-private val desktopHtmlHttp = OkHttpClient.Builder()
+private val desktopHtmlHttp = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
     .callTimeout(15, TimeUnit.SECONDS)
     .build()
 

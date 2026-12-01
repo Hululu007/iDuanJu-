@@ -45,7 +45,7 @@ data class CMSSite(
  */
 object MacCMS {
     const val UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-    private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
     /** Test hook: url → body. */
     @Volatile var fixture: ((String) -> String?)? = null
 

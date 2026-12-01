@@ -19,7 +19,7 @@ internal object ReaderFontDownload {
         "sourceserif" to Font("adobe-fonts/source-han-serif/2.003R","SubsetOTF/CN/SourceHanSerifCN-Regular.otf","LICENSE.txt"),
         "sourcesans" to Font("adobe-fonts/source-han-sans/2.005R","SubsetOTF/CN/SourceHanSansCN-Regular.otf","LICENSE.txt")
     )
-    private val http=OkHttpClient.Builder().callTimeout(120,TimeUnit.SECONDS).build()
+    private val http=OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(120,TimeUnit.SECONDS).build()
     suspend fun fetch(context:Context,id:String)=withContext(Dispatchers.IO){
         val font=fonts[id]?:error("未知字体");val dir=File(context.filesDir,"novel-fonts").apply{mkdirs()}
         val base="https://raw.githubusercontent.com/${font.root}/"

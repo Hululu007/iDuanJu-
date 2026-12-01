@@ -167,7 +167,7 @@ object HGCommentSign {
 
 /** Official danmaku for one 红果 episode (iOS HGDanmakuClient): book_id = seriesId, group_id = vid. Identity is a stable anonymous pair per install. */
 class HGDanmakuClient(private val identity: () -> Pair<String, String>) {
-    private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(20, TimeUnit.SECONDS).build()
     private val cache = LinkedHashMap<String, Pair<Long, HGDanmakuResult>>()
     @Volatile var fixture: ((String) -> String?)? = null
 

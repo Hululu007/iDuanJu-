@@ -35,7 +35,7 @@ object MusicProviderHub {
     private const val DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private val stableDeviceId: String by lazy { md5Hex("iduanju-android-${UUID.randomUUID()}") }
 
-    internal val directClient = OkHttpClient.Builder()
+    internal val directClient = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -44,14 +44,14 @@ object MusicProviderHub {
 
     private val client = directClient
 
-    private val noRedirectClient = OkHttpClient.Builder()
+    private val noRedirectClient = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
 
-    private val longPollClient = OkHttpClient.Builder()
+    private val longPollClient = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(38, TimeUnit.SECONDS)

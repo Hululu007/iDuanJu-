@@ -326,7 +326,7 @@ class PluginStore(private val ctx: Context,
             "accountProfile", "accountLogout", "accountHistory", "accountReportProgress",
             "accountFavorites", "accountSetFavorite",
         )
-        private val http = okhttp3.OkHttpClient.Builder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+        private val http = okhttp3.OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
 
         fun checkedDownloadURL(value:String):okhttp3.HttpUrl {
             val u=value.toHttpUrlOrNull()?:throw PluginException("E_INSTALL","插件地址无效")

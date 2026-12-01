@@ -106,7 +106,7 @@ object TGParser {
 }
 
 class TGClient(var base: String = "https://t.me") {
-    private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(15, TimeUnit.SECONDS).build()
     @Volatile var fixture: ((String) -> Pair<String, String>?)? = null
 
     fun page(channel: String, before: Int? = null, query: String? = null): TGChannelPage {

@@ -72,7 +72,7 @@ class MusicPlayerController(
     private val appCtx = ctx.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val okHttp = OkHttpClient.Builder()
+    private val okHttp = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .proxy(java.net.Proxy.NO_PROXY)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)

@@ -116,7 +116,7 @@ class NetRules(
 class TVBoxNet(private val localDir: File? = null, private val ownPort: () -> Int = { 0 }) {
     /** Built on first use (TLS setup is not free), never on the main thread. */
     val base: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
             .connectionPool(ConnectionPool(24, 4, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply { maxRequests = 48; maxRequestsPerHost = 8 })
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS)

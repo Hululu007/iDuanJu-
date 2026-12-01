@@ -37,7 +37,7 @@ class HongguoClient(
     val dataDir: File,
     private val http: OkHttpClient = HGNet.clientOverride ?: HGDevice.defaultHttp(),
 ) {
-    private val playerHttpDirect: OkHttpClient = OkHttpClient.Builder()
+    private val playerHttpDirect: OkHttpClient = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .proxy(Proxy.NO_PROXY)
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(15, TimeUnit.SECONDS)

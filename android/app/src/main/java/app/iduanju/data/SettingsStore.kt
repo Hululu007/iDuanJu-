@@ -29,6 +29,9 @@ class SettingsStore(ctx: Context) {
         private set
     var homeOrder by mutableStateOf<List<String>>(readStringList(KEY_HOME_ORDER))
         private set
+    /** 默认 ON：「DNS 加密解析」—— 所有 OkHttp 请求先走 JSON DoH，失败静默回落系统 DNS（WebView 不受影响）。 */
+    var dnsOverHttps by mutableStateOf(sp.getBoolean(KEY_DNS_DOH, true))
+        private set
     var homeHidden by mutableStateOf<Set<String>>(readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo")
         private set
 
@@ -40,6 +43,14 @@ class SettingsStore(ctx: Context) {
     fun updateEnableCMS(on: Boolean) { enableCMS = on; sp.edit().putBoolean("stv.sources.enableCMS", on).apply() }
     fun updateAllowTVBoxJar(on: Boolean) { allowTVBoxJar = on; sp.edit().putBoolean("stv.tvbox.allowJar", on).apply() }
     fun updateBlockTVBoxJarSo(on: Boolean) { blockTVBoxJarSo = on; sp.edit().putBoolean("stv.tvbox.blockJarSo", on).apply() }
+
+    /** 「DNS 加密解析」：立刻同步到 DoH 解析器（只影响 OkHttp，WebView 仍走系统解析）。 */
+    fun updateDnsOverHttps(on: Boolean) {
+        dnsOverHttps = on
+        sp.edit().putBoolean(KEY_DNS_DOH, on).apply()
+        app.iduanju.core.net.DohDns.enabled = on
+        if (on) app.iduanju.core.net.DohDns.clearCache()
+    }
 
     fun isHiddenOnHome(key: String): Boolean = key != "hongguo" && key in homeHidden
 
@@ -116,6 +127,8 @@ class SettingsStore(ctx: Context) {
     companion object {
         private const val KEY_HOME_ORDER = "stv.home.sourceOrder"
         private const val KEY_HOME_HIDDEN = "stv.home.hiddenSources"
+        /** 「DNS 加密解析」(JSON DoH) 开关的存储键；默认 true。 */
+        private const val KEY_DNS_DOH = "idj.dns.doh"
     }
 
     fun playerDeviceOverride(): Pair<String, String>? {
