@@ -1,0 +1,114 @@
+name: android apk (reusable)
+
+# 唯一的 Android 打包实现，供两个入口复用，避免构建逻辑漂移：
+#   - package.yml  手动打包（只出 artifact，不发 Release）
+#   - release.yml  推 tag v*-android 时自动出包并发 Release
+# 产物：artifact `android-apk`（app-release.apk，本仓分发证书签名）。
+on:
+  workflow_call:
+    inputs:
+      expect_tag:
+        description: 触发构建的 tag（如 v1.0.5.1-android）。给了就先校验 tag 版本 == versionName，不一致不构建。
+        type: string
+        required: false
+        default: ''
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+    outputs:
+      version:
+        description: 包内版本（versionName 去掉 -android）
+        value: ${{ jobs.apk.outputs.version }}
+      version_code:
+        description: 包内 versionCode
+        value: ${{ jobs.apk.outputs.version_code }}
+
+jobs:
+  apk:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.inspect.outputs.version }}
+      version_code: ${{ steps.inspect.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      # Chaquopy compiles the bundled Python sources with the same minor version it embeds.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check tag matches versionName
+        env:
+          EXPECT_TAG: ${{ inputs.expect_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          have=$(sed -n -E 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' android/app/build.gradle.kts | head -1)
+          have=${have%-android}
+          echo "android/app/build.gradle.kts versionName=$have"
+          if [ -n "${EXPECT_TAG}" ]; then
+            want=${EXPECT_TAG#v}
+            want=${want%-android}
+            if [ "$want" != "$have" ]; then
+              echo "tag $EXPECT_TAG 的版本 $want 与 build.gradle.kts 的 versionName $have 不一致，拒绝构建" >&2
+              exit 1
+            fi
+            echo "tag / versionName 一致：$have"
+          fi
+      - name: Restore distribution signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/iduanju.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iduanju.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        working-directory: android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            ./gradlew :app:assembleRelease -Pidj.python=true --stacktrace && exit 0
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 20))
+          done
+      - name: Verify APK signature and manifest
+        id: inspect
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$TOOLS/apksigner" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk > apk-signature.txt
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            # 本仓分发证书（secrets.ANDROID_KEYSTORE_BASE64，CN=feyakit / OU=iDuanJu fork）。
+            # 换证书 = 老用户必须卸载重装，改这一行前先想清楚。
+            grep -qi '76d0741aa40b74d44d1cd75658ce8b5d19816fcf487de3e3c6e89d0500c680f1' apk-signature.txt
+          fi
+          "$TOOLS/aapt" dump badging android/app/build/outputs/apk/release/app-release.apk > apk-manifest.txt
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re, pathlib
+          badging = pathlib.Path('apk-manifest.txt').read_text()
+          m = re.search(r"package: name='app\.iduanju' versionCode='(\d+)' versionName='([\d.]+)-android'", badging)
+          assert m, f'Unexpected APK package/version: {badging[:300]}'
+          code, version = m.groups()
+          print(f'version={version}')
+          print(f'version_code={code}')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

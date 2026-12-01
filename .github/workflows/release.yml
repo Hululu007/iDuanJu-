@@ -1,0 +1,127 @@
+name: release android
+
+# 推一个 tag 就把 Android 正式版发出去：校验版本 → 构建 APK → 建 Release（资产只挂 APK）。
+#   git tag v1.0.5.1-android && git push origin v1.0.5.1-android
+# 前提：main 上 android/app/build.gradle.kts 的 versionName 已经是 1.0.5.1-android，
+# 否则构建前置检查直接 fail（不会构建出与 tag 不符的包）。
+#
+# 不推 tag 的自测办法：Actions → release android → Run workflow，填 tag（可以填还没创建的 tag）；
+#   dry_run=true（默认）只做「版本一致性校验 + 构建 + 签名校验」，不建 Release；
+#   dry_run=false 才会真的建 Release（此时 tag 必须已存在）。
+on:
+  push:
+    tags:
+      - 'v*-android'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag，形如 v1.0.5.1-android'
+        required: true
+      dry_run:
+        description: '只构建校验、不建 Release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    name: build Android APK
+    uses: ./.github/workflows/_android-apk.yml
+    secrets: inherit
+    with:
+      expect_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+  publish:
+    name: publish GitHub Release
+    needs: apk
+    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      APK_VERSION: ${{ needs.apk.outputs.version }}
+      APK_CODE: ${{ needs.apk.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: dist/android
+      - name: Check tag, version and existing release
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,60}$ ]] || { echo "tag 形状不对：$TAG" >&2; exit 1; }
+          ver=${TAG#v}; ver=${ver%-android}
+          if [ "$ver" != "$APK_VERSION" ]; then
+            echo "tag 版本 $ver 与 APK 里的 versionName $APK_VERSION 不一致，拒绝发布" >&2
+            exit 1
+          fi
+          git rev-parse "refs/tags/$TAG" >/dev/null 2>&1 || { echo "tag $TAG 不存在" >&2; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，拒绝覆盖；改一个更大的后缀号（如 1.0.5.2）重发" >&2
+            exit 1
+          fi
+          echo "APP_VERSION=$ver" >> "$GITHUB_ENV"
+      - name: Rename APK, checksum, notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(ls -1 dist/android/*.apk | wc -l)" = "1" ] || { echo "artifact 里不止一个 apk" >&2; exit 1; }
+          mv dist/android/app-release.apk "dist/android/iDuanJu-$APP_VERSION-android.apk"
+          ( cd dist/android && sha256sum "iDuanJu-$APP_VERSION-android.apk" > SHA256SUMS.txt )
+          digest=$(cut -d' ' -f1 dist/android/SHA256SUMS.txt)
+          echo "APK_SHA256=$digest" >> "$GITHUB_ENV"
+          APK_SHA256="$digest" python3 - <<'PY'
+          import os, pathlib
+          tag = os.environ['TAG']; ver = os.environ['APP_VERSION']
+          code = os.environ['APK_CODE']; digest = os.environ['APK_SHA256']
+          committed = pathlib.Path('docs/releases') / f'{tag}.md'
+          if committed.is_file():
+              body = committed.read_text()
+          else:
+              body = f'''i短剧 Android {ver}
+
+          包内 versionName={ver}-android、versionCode={code}，使用本仓统一分发证书签名，
+          可直接覆盖同签名旧版安装（数据保留）；已装旧版的设备会在「我的 → 检查更新」里收到本版。
+          '''
+          body = body.rstrip() + f'\n\nSHA-256：{digest}（iDuanJu-{ver}-android.apk）\n'
+          pathlib.Path('release-notes.md').write_text(body)
+          PY
+          cat release-notes.md
+      - name: Create release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "dist/android/iDuanJu-$APP_VERSION-android.apk" "dist/android/SHA256SUMS.txt" \
+            --verify-tag --title "i短剧 Android $APP_VERSION (${TAG})" --notes-file release-notes.md
+      - name: Verify published release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > release.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open('release.json'))
+          tag = r['tagName']
+          assert r['isDraft'] is False, 'release 仍是 draft'
+          apks = [a for a in r['assets'] if a['name'].lower().endswith('.apk')]
+          assert len(apks) == 1, f'APK 资产数量不对: {[a["name"] for a in r["assets"]]}'
+          a = apks[0]
+          assert a['size'] > 10 * 1024 * 1024, f'APK 太小: {a["size"]}'
+          assert a.get('digest', '').startswith('sha256:'), 'Asset 没有 sha256 digest，客户端下载无法校验'
+          print(f'{tag}: {a["name"]} {a["size"]} bytes {a["digest"]} prerelease={r["isPrerelease"]}')
+          PY

@@ -5,8 +5,13 @@
 
 - 本仓应用内升级读的是 **`feyakit/iDuanJu` 自己的 Release**，不是上游（上游包签名不同，装不上去）。
   代码：`android/core/.../update/AppRelease.kt`（解析）、`android/app/.../update/AppUpdater.kt`（下载/校验/安装）。
-- 唯一会创建 Release 的 workflow 是 **`release-on-tag.yml`**（推 `v*` tag 或手动 dispatch 一个已存在的 tag）。
-  `package.yml` 只有 `workflow_dispatch`、`permissions: contents: read`，**只出 artifact，不发 Release**。
+- 发 Release 的有两个 workflow：
+  - **`release.yml`（常规路径）**：推 tag `v<ver>-android` 即构建 Android 并建 Release（只挂 APK）。
+    构建逻辑与手动打包共用 `_android-apk.yml`，tag 版本与 `versionName` 不一致直接 fail、不构建。
+  - **`release-on-tag.yml`（旧的“全平台”路径）**：推 `v*`（**不带** `-android`）会去建 iOS + macOS + Windows +
+    Android 四条线。本项目只做移动端，**不要**推这种 tag，除非确实要发 PC 包。
+  `package.yml` 只有 `workflow_dispatch`、`permissions: contents: read`，**只出 artifact（Android + iOS），不发 Release**；
+  PC（Windows/macOS）两个 job 已移除，源码保留不再构建。
 - 客户端只认 **tag 以 `-android` 结尾、非 draft、带 `.apk` 资产** 的 Release（**不排除 prerelease**，见 ④），按 tag 里的版本号判断新旧。
 
 ---
@@ -91,7 +96,8 @@ if (r.optBoolean("draft") || !tag.endsWith("-android")) continue   // 没有 pre
 - [ ] 版本基线对齐上游（上游发新版时：`project.yml` 的 `MARKETING_VERSION` 同步改）
 - [ ] 想好 `docs/releases/v<tag>.md`（可选；存在则被用作 Release 说明，否则自动生成）
 - [ ] 测试包 tag 不以 `-android` 结尾（见 ④，否则会被当成正式版推给所有人）
-- [ ] tag 名形如 `v1.0.5.1`：以 `v` + 数字开头，**不要**以 `-android` 结尾（CI 会拒绝）
+- [ ] tag 名形如 `v1.0.5.2-android`：以 `v` + 数字开头、**以 `-android` 结尾**（`release.yml` 只认这个形状；
+      推不带 `-android` 的 `v1.0.5.2` 会落到旧的 `release-on-tag.yml` 去构建 PC 包，本项目不需要）
 - [ ] 同名 Release 不存在（CI 拒绝覆盖已存在的 Release，换后缀号重发）
 - [ ] 已合入 `main`（tag 从 main 的提交打；CI 用 tag 指向的提交构建）
 - [ ] 手机侧准备：`设置 → 应用 → i短剧 → 安装未知应用` 允许（首次升级时 App 会引导）
@@ -99,32 +105,46 @@ if (r.optBoolean("draft") || !tag.endsWith("-android")) continue   // 没有 pre
 ## 3. 发版步骤
 
 ```bash
-# 1) 改版本号（在 main 上，走 PR 合入）
-scripts/android-version.sh 1.0.5.1
+# 1) 改版本号（走 PR 合入 main）
+scripts/android-version.sh 1.0.5.2
 scripts/android-version.sh --check
 
 # 2) 可选：本地跑纯 JVM 单测（不需要 Android SDK）
 (cd android && ./gradlew :core:test --tests 'app.iduanju.core.AppReleaseTest')
 
-# 3) 合入 main 后打 tag 并推
-git tag v1.0.5.1 && git push origin v1.0.5.1
+# 3) 合入 main 后，推“带 -android”的 tag —— 这一步就会自动出包并发 Release
+git tag v1.0.5.2-android && git push origin v1.0.5.2-android
 ```
 
-推 tag 后 `release on tag` 会并行构建 iOS / Android / macOS / Windows，再由 `publish` 汇总：
+`release.yml` 收到 tag 后：
 
-1. `apksigner verify --print-certs` 校验签名证书 == 上表值；`aapt dump badging` 读版本；
-2. 校验 tag 形状、拒绝覆盖已存在的 Release；
-3. APK 重命名为 `iDuanJu-<version>-android.apk`，生成 `SHA256SUMS.txt`；
-4. 创建 **draft** 的 `v<ver>-android` 与 `v<tag>`；逐个校验资产 size 与 `digest`（`sha256:…`）；
-5. 两个都通过后**同一次运行内**去掉 draft / prerelease → 客户端几秒内就能查到。
+1. 复用 `_android-apk.yml`：先校验 tag 版本 == `build.gradle.kts` 的 `versionName`（不一致直接失败，不构建），
+   再用分发证书构建，`apksigner --print-certs` 校验证书 pin，`aapt dump badging` 读出 versionCode/versionName；
+2. `publish` job：再复核一遍 tag/版本、拒绝覆盖已存在的 Release；
+3. APK 重命名为 `iDuanJu-<version>-android.apk` + `SHA256SUMS.txt`，写 notes（`docs/releases/<tag>.md` 优先）；
+4. `gh release create <tag> … --verify-tag`（正式版，非 draft、非 prerelease）；
+5. 最后自检：release 非 draft、恰好一个 `.apk` 资产、size 正常、资产带 `sha256:` digest。
+
+**手动兜底**（CI 挂掉或要发一次特殊包时，1.0.5.1 就是这么发的）：
+
+```bash
+gh workflow run package.yml --ref main          # 只出 artifact，不发 Release
+gh run download <run-id> -n android-apk -D dist/android
+# 校验 versionName/versionCode/证书，再手动建 Release：
+gh release create v1.0.5.2-android dist/android/iDuanJu-1.0.5.2-android.apk \
+  --target <main 的完整 sha> --title "i短剧 Android 1.0.5.2 (v1.0.5.2-android)" --notes-file notes.md
+```
 
 ## 4. 发完怎么验收
 
 ```bash
 export GH_CONFIG_DIR=$HOME/.config/gh
-gh release view v1.0.5.1-android -R feyakit/iDuanJu --json tagName,isDraft,isPrerelease,assets \
+gh release view v1.0.5.2-android -R feyakit/iDuanJu --json tagName,isDraft,isPrerelease,assets \
   --jq '{tag:.tagName,draft:.isDraft,pre:.isPrerelease,assets:[.assets[]|{name,size,digest}]}'
 ```
+
+不想推 tag 的自测办法：Actions → `release android` → Run workflow，填 tag（甚至可以是还没创建的 tag），
+`dry_run=true`（默认）只做版本校验+构建+签名校验，不建 Release。
 
 - [ ] `isDraft=false`、`isPrerelease=false`
 - [ ] 资产名以 `.apk` 结尾（客户端只认 `*.apk`），size 和 digest 都在
