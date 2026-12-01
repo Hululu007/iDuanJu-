@@ -231,20 +231,26 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
  * measure that happens while the grid is attached, so resetting the pane's state on the chip click did nothing:
  * the new tab's grid is measured a frame later and kept the offset of the tab before it. A fresh state alone is
  * not enough either (the first entry still lands ~150 px down on the phone), so this holds the grid at the top
- * for the first frames of a tab and logs what it saw (`adb logcat -s tvbox-grid`).
+ * for the first frames of a tab.
+ *
+ * The per-frame trace is debug-only (`adb logcat -s tvbox-grid` on a debug build); release builds stay quiet.
  */
+private inline fun tvboxGridTrace(msg: () -> String) {
+    if (app.iduanju.BuildConfig.DEBUG) android.util.Log.d("tvbox-grid", msg())
+}
+
 @Composable
 private fun PinGridToTop(grid: LazyGridState, tag: String) {
     LaunchedEffect(grid) {
         snapshotFlow { grid.layoutInfo.totalItemsCount }.first { it > 0 }
         repeat(4) { frame ->
             if (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0) {
-                android.util.Log.i("tvbox-grid", "$tag frame$frame index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}")
+                tvboxGridTrace { "$tag frame$frame index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}" }
                 grid.scrollToItem(0)
             }
             withFrameNanos { }
         }
-        android.util.Log.i("tvbox-grid", "$tag settled index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}")
+        tvboxGridTrace { "$tag settled index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}" }
     }
 }
 
