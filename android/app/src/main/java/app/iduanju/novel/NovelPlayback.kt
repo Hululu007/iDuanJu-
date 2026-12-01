@@ -81,7 +81,8 @@ object NovelPlayback {
     // A paused progressive download leaves its HTTP/2 stream open, and the unread data can use up the connection's
     // flow-control window: a seek's range request multiplexed onto that connection then waits until it times out.
     private val guarded by lazy {
-        OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).protocols(listOf(Protocol.HTTP_1_1)).socketFactory(GuardedMediaSocketFactory()).dns(object : Dns {
+        // 这里刻意不用 DohDns：本类有同名属性 `app`，且这个客户端要用下面的媒体守卫（内网地址拒绝）作为 DNS。
+        OkHttpClient.Builder().protocols(listOf(Protocol.HTTP_1_1)).socketFactory(GuardedMediaSocketFactory()).dns(object : Dns {
             override fun lookup(hostname: String) = Dns.SYSTEM.lookup(hostname).also { addresses ->
                 if (addresses.any { NetGuard.isBlockedIP(it.hostAddress.orEmpty()) }) throw UnknownHostException("媒体请求拒绝内网地址")
             }
