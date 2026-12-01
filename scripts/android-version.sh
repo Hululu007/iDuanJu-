@@ -7,8 +7,9 @@
 #   scripts/android-version.sh 1.0.5.2 --dry-run       # 只算不写
 #
 # 规则（详见 RELEASE.md）：
-#   1) 版本号跟上游；自有修复加第四位纯数字：1.0.5 → 1.0.5.1 → 1.0.5.2
-#   2) versionCode = 上游 versionCode * 10 + 后缀序（1.0.5 → 1050，1.0.5.1 → 1051）
+#   1) 版本号跟上游；第四位纯数字，从 0 起（0 = 上游基线 + 我们的整包改动），
+#      之后的自有修复 +1：1.0.6.0 → 1.0.6.1 → 1.0.6.2
+#   2) versionCode = 上游 versionCode * 10 + 后缀序（1.0.6.0 → 1060，1.0.6.1 → 1061）
 #   3) 上游升版时后缀归零，versionCode 必须严格递增，否则设备装不上（INSTALL_FAILED_VERSION_DOWNGRADE）
 set -euo pipefail
 
@@ -54,11 +55,8 @@ check_version() {
     *[!0-9.]*|.*|*.) echo "版本号只能由数字和点组成：$v（不要 1.0.5-fix1 这种后缀）" >&2; exit 1 ;;
   esac
   if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
-    echo "版本号必须是 1.0.5 或 1.0.5.1 这种形式：$v" >&2; exit 1
+    echo "版本号必须是 1.0.6 或 1.0.6.0 这种形式：$v" >&2; exit 1
   fi
-  case "$v" in
-    *.*.*.0) echo "第四位从 1 起；纯上游版本直接写 1.0.5" >&2; exit 1 ;;
-  esac
 }
 
 if [ "$mode" = check ]; then
