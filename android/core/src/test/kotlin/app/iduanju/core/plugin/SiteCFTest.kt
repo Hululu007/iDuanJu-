@@ -232,11 +232,16 @@ class SiteCFTest {
     @Test fun passingVerificationClearsTheFailureBudget() {
         val h = host()
         var allowPass = false
+        var passed = false
         h.onVerifyRequired = { url ->
-            if (allowPass) { h.rememberVerified(url, "cf_clearance=ok", "WebViewUA"); VerifyResult.Passed }
-            else VerifyResult.failed("x")
+            if (allowPass) {
+                h.rememberVerified(url, "cf_clearance=ok", "WebViewUA")
+                passed = true
+                VerifyResult.Passed
+            } else VerifyResult.failed("x")
         }
-        h.fixture = { _, _ -> if (allowPass) ok else challenge }
+        // The wall stands until the sheet actually passes — that is what makes the retry meaningful.
+        h.fixture = { _, _ -> if (passed) ok else challenge }
         runCatching { call(h, "https://missav.ws/a") }
         assertEquals(1, SiteSessions.healthOf("missav.ws").failures)
 
