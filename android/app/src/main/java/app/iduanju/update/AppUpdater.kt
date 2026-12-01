@@ -31,7 +31,7 @@ class AppUpdater(private val ctx: Context) {
     }
 
     private val sp = ctx.getSharedPreferences("idj", Context.MODE_PRIVATE)
-    private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private val dir get() = File(ctx.cacheDir, "updates").apply { mkdirs() }
 
     /** Release shown in the update dialog (null = no dialog). */

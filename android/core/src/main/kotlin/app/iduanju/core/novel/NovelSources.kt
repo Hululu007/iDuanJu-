@@ -91,7 +91,7 @@ object NovelSources {
     }
 
     const val userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-    private val http = OkHttpClient.Builder()
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)

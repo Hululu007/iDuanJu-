@@ -20,7 +20,7 @@ object HGDetailExtras {
     /** Set by HongguoClient init; only its pure parsing helpers are used. */
     @Volatile lateinit var parser: HongguoClient
     private fun looksSID(s: String) = s.length in 15..25 && s.all { it.isDigit() }
-    private val web = OkHttpClient.Builder()
+    private val web = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)

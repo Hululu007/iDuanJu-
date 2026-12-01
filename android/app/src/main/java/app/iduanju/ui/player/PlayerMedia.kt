@@ -51,7 +51,7 @@ import java.util.concurrent.TimeUnit
 
 /** One HTTP client for everything the player fetches (playlists, media, keys, subtitles), so connections are reused. */
 internal object PlayerHttp {
-    private val direct = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
+    private val direct = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).proxy(Proxy.NO_PROXY)
         .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()

@@ -109,7 +109,7 @@ class PluginHost(
             }
         }
     }
-    private val baseHttp = OkHttpClient.Builder().cookieJar(jar).followRedirects(false).followSslRedirects(false).build()
+    private val baseHttp = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).cookieJar(jar).followRedirects(false).followSslRedirects(false).build()
     private val directHttp = baseHttp.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
     private var requestsThisCall = 0
     private val window = ArrayDeque<Long>()

@@ -159,6 +159,11 @@ fun SourcesScreen(onBack: () -> Unit) {
                 prefetch = it; ia.settings.prefetchEnabled = it
             }
             RowDivider()
+            SwitchRow("DNS 加密解析", ProfileIcons.server, "默认开启；优先腾讯 doh.pub，失败退阿里 DNS、再退 Cloudflare，全部失败才回落系统 DNS。只影响 App 的请求，内置网页（WebView）仍走系统解析", ia.settings.dnsOverHttps) {
+                ia.settings.updateDnsOverHttps(it)
+                message = if (it) "已开启 DNS 加密解析" else "已关闭，改用系统 DNS"
+            }
+            RowDivider()
             Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("播放缓存上限", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))

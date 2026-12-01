@@ -82,8 +82,8 @@ class HongguoWebAccount(ctx: Context) {
     }
 
     private val sp = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-    private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
-    private val noRedirectHttp = OkHttpClient.Builder()
+    private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(15, TimeUnit.SECONDS).build()
+    private val noRedirectHttp = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
         .callTimeout(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)

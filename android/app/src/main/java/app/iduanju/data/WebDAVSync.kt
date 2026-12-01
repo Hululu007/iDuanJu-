@@ -277,7 +277,7 @@ class WebDAVSync(private val ctx: Context) {
         private const val KEY_PASS_FALLBACK = "stv.webdav.passFb"
         private const val KEYSTORE_ALIAS = "iduanju_webdav_aes"
 
-        private val http = OkHttpClient.Builder()
+        private val http = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

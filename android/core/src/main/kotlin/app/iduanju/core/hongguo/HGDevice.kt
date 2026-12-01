@@ -108,7 +108,7 @@ data class HGDevice(
             return dev
         }
 
-        fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
+        fun defaultHttp(): OkHttpClient = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns)
             .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true).build()
     }

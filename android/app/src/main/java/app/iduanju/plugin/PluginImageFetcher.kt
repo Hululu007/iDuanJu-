@@ -82,7 +82,7 @@ class PluginImageFetcher(private val ref: String, private val options: Options) 
     }
 
     companion object {
-        private val http = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).cookieJar(okhttp3.CookieJar.NO_COOKIES)
+        private val http = okhttp3.OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).followRedirects(false).followSslRedirects(false).cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .callTimeout(20, TimeUnit.SECONDS).build()
     }
 }
