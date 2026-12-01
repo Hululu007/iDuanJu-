@@ -105,6 +105,7 @@ class SitePane(private val scope: CoroutineScope, val uid: String) {
     val homeGrid = LazyGridState()
     /** "" = 推荐. */
     var category by mutableStateOf("")
+        private set
     private val picks = mutableStateMapOf<String, Map<String, String>>()
     private val lists = HashMap<String, VodListState>()
     /** Open `vod_tag=folder` entries, innermost last. */
@@ -144,6 +145,17 @@ class SitePane(private val scope: CoroutineScope, val uid: String) {
     fun list(tid: String, extend: Map<String, String> = emptyMap()): VodListState = lists.getOrPut(tid + "|" + extend.toSortedMap()) {
         if (lists.size > 24) lists.clear()
         VodListState(scope, uid, tid, extend)
+    }
+
+    /**
+     * Opens a category tab. It always starts at its top: the pane keeps one list per category, so without this
+     * the tab you scrolled before reopens half way down and the first row sits outside the viewport.
+     * [requestScrollToItem] only asks for the next layout pass, so it also works while the tab is off screen.
+     */
+    fun selectCategory(tid: String) {
+        if (tid == category) return
+        category = tid
+        (if (tid.isEmpty()) homeGrid else list(tid, picked(tid)).grid).requestScrollToItem(0)
     }
 
     fun refresh() {
