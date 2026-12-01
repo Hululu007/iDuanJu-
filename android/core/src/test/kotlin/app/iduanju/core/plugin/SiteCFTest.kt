@@ -231,15 +231,16 @@ class SiteCFTest {
 
     @Test fun passingVerificationClearsTheFailureBudget() {
         val h = host()
-        var failing = true
+        var allowPass = false
         h.onVerifyRequired = { url ->
-            if (failing) VerifyResult.failed("x") else { h.rememberVerified(url, "cf_clearance=ok", "WebViewUA"); VerifyResult.Passed }
+            if (allowPass) { h.rememberVerified(url, "cf_clearance=ok", "WebViewUA"); VerifyResult.Passed }
+            else VerifyResult.failed("x")
         }
-        h.fixture = { _, _ -> if (failing) challenge else ok }
+        h.fixture = { _, _ -> if (allowPass) ok else challenge }
         runCatching { call(h, "https://missav.ws/a") }
         assertEquals(1, SiteSessions.healthOf("missav.ws").failures)
 
-        failing = false
+        allowPass = true
         VerifyPromptGate.resetAll()
         assertEquals(200, call(h, "https://missav.ws/b").getInt("status"))
         assertEquals(0, SiteSessions.healthOf("missav.ws").failures)
