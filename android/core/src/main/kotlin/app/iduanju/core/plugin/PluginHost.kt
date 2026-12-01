@@ -283,7 +283,8 @@ class PluginHost(
         if (learned.isNotBlank()) {
             learnedUA = learned
             SiteSessions.put(host, learned)
-            VerifyPromptGate.reset(host)
+            // Deliberately NOT resetting the prompt gate: a verify that did not get us past the wall must not
+            // re-arm the sheet, otherwise the loop comes straight back. It is reset when a real answer arrives.
             log("✓ 已记录 $host 的验证身份（UA=${learned.take(48)}…）")
         }
     }
