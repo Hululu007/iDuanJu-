@@ -7,6 +7,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,11 +56,20 @@ object EpisodeNames {
 @Composable
 fun EpisodeCell(text: String, current: Boolean, modifier: Modifier = Modifier, textual: Boolean = false, colors: IdjColors = IdjThemeColors, label: String? = null, maxLines: Int = if (textual) 2 else 1, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
+    val full = (label ?: text).trim()
+    // Long-press shows the untruncated source title (file-name sources crop even a 1-column cell).
+    var showFull by remember(text) { mutableStateOf(false) }
+    val press = Modifier.pressLongClick(
+        0.94f, label = label,
+        longLabel = if (textual) "查看完整名称" else null,
+        onLongClick = { if (textual && full.isNotEmpty()) showFull = true },
+        onClick = onClick,
+    )
     Box(
         modifier.heightIn(min = 44.dp).clip(shape)
             .background(if (current) colors.accentSoft else colors.glass)
             .then(if (current) Modifier.border(1.dp, colors.accentLine, shape) else Modifier)
-            .pressClick(0.94f, label = label, onClick = onClick)
+            .then(press)
             .semantics { selected = current },
         contentAlignment = Alignment.Center,
     ) {
@@ -67,6 +80,24 @@ fun EpisodeCell(text: String, current: Boolean, modifier: Modifier = Modifier, t
             modifier = if (textual) Modifier.padding(horizontal = 8.dp, vertical = 6.dp) else Modifier,
         )
         if (current) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp).clip(CircleShape).background(colors.accent))
+    }
+    if (showFull) EpisodeNameDialog(full) { showFull = false }
+}
+
+/** Full source title of one episode, with copy, for cells that cannot show it all. */
+@Composable
+private fun EpisodeNameDialog(full: String, onDismiss: () -> Unit) {
+    val c = IdjThemeColors
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    GlassAlert(
+        onDismissRequest = onDismiss,
+        title = "完整名称",
+        actions = listOf(
+            DialogAction("复制", ButtonTone.Glass, onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(full)); onDismiss() }),
+            DialogAction("关闭", ButtonTone.Primary, onClick = onDismiss),
+        ),
+    ) {
+        Text(full, color = c.text, fontSize = 14.sp, lineHeight = 21.sp)
     }
 }
 
