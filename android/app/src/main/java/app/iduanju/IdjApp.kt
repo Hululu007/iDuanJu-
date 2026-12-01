@@ -59,6 +59,10 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         settings = SettingsStore(this)
         contentFilter = app.iduanju.data.ContentFilterStore(this).also { it.apply() }
         app.iduanju.core.novel.NovelSources.configureStorage(filesDir)
+        // One cookie pool + one verified-identity registry for every source: a clearance earned once is reused
+        // everywhere it is valid, and survives restarts (the UA it is bound to must survive with it).
+        app.iduanju.core.plugin.CookiePool.attach(java.io.File(filesDir, "plugin-cookies.json"))
+        app.iduanju.core.plugin.SiteSessions.attach(java.io.File(filesDir, "site-sessions.json"))
         HGPlayerDevice.storageDir = filesDir
         app.iduanju.core.hongguo.HGNet.playerUsesSystemProxy = settings.playerUsesSystemProxy
         HGPlayerDevice.overrideProvider = {

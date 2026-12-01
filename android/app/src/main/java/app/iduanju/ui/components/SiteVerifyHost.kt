@@ -98,6 +98,7 @@ fun SiteVerifyHostOverlay() {
     val c = IdjThemeColors
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
     var pageTitle by remember(req) { mutableStateOf("") }
+    var autoDone by remember(req) { mutableStateOf(false) }
 
     fun completeWithCurrentCookies() {
         val cm = CookieManager.getInstance()
@@ -119,6 +120,12 @@ fun SiteVerifyHostOverlay() {
         collect(req.url)
         val currentUrl = runCatching { webView?.url }.getOrNull()
         if (!currentUrl.isNullOrBlank() && currentUrl != req.url) collect(currentUrl)
+        // Clearance cookies are often set on the registrable domain, and the page may have landed on a different
+        // subdomain than the one the plugin will call — collect both spellings, not just the URL we opened.
+        runCatching {
+            val host = Uri.parse(req.url).host.orEmpty()
+            if (host.isNotEmpty()) collect("https://${app.iduanju.core.plugin.SiteSessions.rootDomain(host)}/")
+        }
         for (extra in req.extraCookieUrls) {
             collect(extra)
         }
@@ -248,6 +255,23 @@ fun SiteVerifyHostOverlay() {
             webView?.stopLoading()
             webView?.destroy()
             webView = null
+        }
+    }
+
+    // A Cloudflare managed challenge usually clears itself in a real WebView without a single tap. Detect that and
+    // close the sheet by itself, keeping the 完成 button only as a manual escape — asking the user to tap on every
+    // request is what made the wall feel like an endless loop.
+    LaunchedEffect(req) {
+        while (!autoDone) {
+            kotlinx.coroutines.delay(700)
+            if (webView == null) continue
+            val cookie = runCatching { CookieManager.getInstance().getCookie(req.url) }.getOrNull().orEmpty()
+            val hasClearance = cookie.split(';').any { it.trim().startsWith("cf_clearance=") }
+            val titleOk = pageTitle.isNotBlank() && !app.iduanju.core.util.CFDetect.isChallengeTitle(pageTitle)
+            if (hasClearance || titleOk) {
+                autoDone = true
+                completeWithCurrentCookies()
+            }
         }
     }
 }
