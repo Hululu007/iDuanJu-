@@ -42,7 +42,9 @@ targets:
         product: MPVKit
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: app.iduanju
-      GENERATE_INFOPLIST_FILE: YES
+      # 不要用 Xcode 生成 Info.plist：生成模式下 CFBundleName 被强制成 $(PRODUCT_NAME)=STV，
+      # 会把 info.properties / STV/Info.plist 里的「i短剧」盖掉。以 STV/Info.plist 为准。
+      GENERATE_INFOPLIST_FILE: NO
       # Version follows RELEASE.md: marketing version mirrors android versionName, build == versionCode.
       MARKETING_VERSION: "1.0.5.1"
       CURRENT_PROJECT_VERSION: "1051"
