@@ -167,6 +167,9 @@ class PluginStore(private val ctx: Context,
         val dir = File(root, id)
         runCatching { File(dir, "cookies.json").delete() }
         runCatching { File(dir, "storage.json").delete() }
+        // Also forget "this wall cannot be passed" for the plugin's sites, so switching network can be retried
+        // right away instead of waiting out the 30-minute verification cooldown.
+        runCatching { manifestCache[id]?.httpDomains?.forEach { app.iduanju.core.plugin.SiteSessions.clearHealth(it) } }
         onMainSync {
             app.iduanju.ui.home.PluginEditorialCache.invalidate(id)
             app.iduanju.ui.home.BoardCache.invalidate(id)

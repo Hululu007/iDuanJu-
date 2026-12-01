@@ -118,7 +118,7 @@ class PluginHost(
     private val kv: JSONObject = try { JSONObject(File(dir, "storage.json").readText()) } catch (_: Exception) { JSONObject() }
     @Volatile var learnedUA: String? = null
     /** Optional interactive user-verification hook (opens visible WebView so the user can complete verification). */
-    @Volatile var onVerifyRequired: ((String) -> Boolean)? = null
+    @Volatile var onVerifyRequired: ((String) -> VerifyResult)? = null
     /**
      * Optional browser-engine channel, used when a site keeps challenging OkHttp even with a fresh clearance
      * (Cloudflare ties clearance lookups to the TLS/HTTP-2 fingerprint, which OkHttp cannot imitate):
@@ -549,16 +549,25 @@ class PluginHost(
                 val why = "HTTP $status" + (hdrs["cf-mitigated"]?.let { " · cf-mitigated=$it" } ?: "")
                 if (cfRetries >= MAX_CF_RETRIES) {
                     // Never bounce the sheet again: a wall we cannot pass becomes a plain, explained error.
-                    throw PluginException("E_CF_REQUIRED", "$host 的人机验证没有通过（$why），可换其他源")
+                    throw PluginException("E_CF_REQUIRED",
+                        SiteSessions.blockedMessage(host) ?: "$host 的人机验证没有通过（$why），可换其他源")
                 }
                 if (verified == null) {
                     val handler = onVerifyRequired
                     if (!manifest.cloudflare || handler == null) throw PluginException("E_CF_REQUIRED", "$host 需要人机验证（$why）")
+                    // Asked twice and still stuck? Then asking a third time cannot help — say why and stop.
+                    SiteSessions.blockedMessage(host)?.let { throw PluginException("E_CF_REQUIRED", it) }
                     if (!VerifyPromptGate.enter(host)) {
                         throw PluginException("E_CF_REQUIRED", "$host 刚验证过仍被拦截（$why），请稍后重试或换其他源")
                     }
                     log("⚠ $host 触发站点验证（$why），等待用户完成验证")
-                    if (!handler(url.toString())) throw PluginException("E_CF_REQUIRED", "已取消站点验证")
+                    val res = handler(url.toString())
+                    if (!res.ok) {
+                        val h = SiteSessions.onVerifyFailed(host, res.detail)
+                        log("✕ $host 验证未通过（第 ${h.failures} 次）：${res.detail ?: "未完成"}")
+                        throw PluginException("E_CF_REQUIRED",
+                            SiteSessions.blockedMessage(host) ?: "$host 的人机验证未完成${res.detail?.let { "：$it" } ?: ""}")
+                    }
                     val now = SiteSessions.identityFor(host)
                     val ua = now?.ua ?: learnedUA ?: DEFAULT_UA
                     // api-verified clearance is bound to the UA (and IP) that solved it: the WebView's.
@@ -579,7 +588,13 @@ class PluginHost(
                     cfRetries++
                     continue
                 }
-                throw PluginException("E_CF_REQUIRED", "$host 已验证但仍被拦截（$why）：该站点只认浏览器内核")
+                // The browser engine was refused too, so the wall is not about our requests: this environment
+                // cannot finish the challenge (e.g. its IPv6-only shard is unreachable). Count it, and once the
+                // budget is spent the sheet never comes back on its own.
+                val h = SiteSessions.onVerifyFailed(host, "验证完成后请求仍被挑战（$why）")
+                log("✕ $host 验证后仍被挑战（第 ${h.failures} 次）")
+                throw PluginException("E_CF_REQUIRED",
+                    SiteSessions.blockedMessage(host) ?: "$host 已验证但仍被拦截（$why）：该站点只认浏览器内核")
             }
             val o = JSONObject().put("status", status).put("url", url.toString()).put("headers", JSONObject(hdrs))
             o.put("body", when {

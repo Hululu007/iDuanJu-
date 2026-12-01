@@ -25,6 +25,28 @@ data class SiteIdentity(
 )
 
 /**
+ * Why a site's verification keeps failing, and when we are allowed to bother the user about it again.
+ *
+ * The wall is not always something the user can pass: a Cloudflare challenge loads its payload from a per-zone
+ * shard like `brunhild.challenges.cloudflare.com`, which is published with **AAAA records only**. On an IPv4-only
+ * network (no IPv6 route at all) that fetch fails, the managed challenge can never complete, and every retry lands
+ * back on the same 403. Reopening the sheet forever is then pure punishment — after [SiteSessions.MAX_VERIFY_FAILURES]
+ * attempts we stop asking for [SiteSessions.BLOCK_MS] and say why.
+ */
+data class VerifyHealth(
+    val failures: Int = 0,
+    val lastFailAt: Long = 0L,
+    val blockedUntil: Long = 0L,
+    /** Human-readable cause of the last failure, e.g. `brunhild.challenges.cloudflare.com 连不上`. */
+    val reason: String = "",
+)
+
+/** What the verification sheet reported back: passed, or why it could not. */
+data class VerifyResult(val ok: Boolean, val detail: String? = null) {
+    companion object { val Passed = VerifyResult(true); fun failed(detail: String?) = VerifyResult(false, detail) }
+}
+
+/**
  * `Sec-CH-UA-*` high-entropy client hints that a Chromium browser sends once the server asks for them with
  * `Accept-CH`/`Critical-CH`. OkHttp never sends any, so a request that claims Chrome in `User-Agent` but carries
  * zero hints looks like a scraper to Cloudflare — missav.ws answers `critical-ch: Sec-CH-UA-*, UA-*` on every
@@ -100,8 +122,14 @@ object ClientHints {
  */
 object SiteSessions {
     private val identities = ConcurrentHashMap<String, SiteIdentity>()
+    private val health = ConcurrentHashMap<String, VerifyHealth>()
     @Volatile private var file: File? = null
     @Volatile private var loaded = false
+
+    /** How many failed verification attempts before we stop prompting for a while. */
+    const val MAX_VERIFY_FAILURES = 2
+    /** How long a host stays quiet after that, so the user is not clicked to death. */
+    const val BLOCK_MS = 30L * 60_000
 
     /** Bound once at app start (app files dir). Tests keep the in-memory instance. */
     fun attach(f: File) {
@@ -136,8 +164,47 @@ object SiteSessions {
             chromeFull = ClientHints.chromiumVersion(ua)?.joinToString(".").orEmpty(),
             verifiedAt = System.currentTimeMillis(),
         )
+        health.remove(key) // a real pass clears the "this wall cannot be passed" memory
         persist()
     }
+
+    // ── verification health: stop asking when asking cannot help ────────────────────────────────────────
+    fun healthOf(host: String): VerifyHealth = health[rootDomain(host)] ?: VerifyHealth()
+
+    /** Record a failed attempt (sheet closed, or still challenged right after a pass). */
+    fun onVerifyFailed(host: String, reason: String?): VerifyHealth {
+        ensureLoaded()
+        val key = rootDomain(host)
+        val now = System.currentTimeMillis()
+        val prev = health[key] ?: VerifyHealth()
+        val failures = prev.failures + 1
+        val blocked = if (failures >= MAX_VERIFY_FAILURES) now + BLOCK_MS else 0L
+        val h = VerifyHealth(
+            failures = failures,
+            lastFailAt = now,
+            blockedUntil = blocked,
+            reason = reason?.takeIf { it.isNotBlank() } ?: prev.reason,
+        )
+        health[key] = h
+        persist()
+        return h
+    }
+
+    /** A human sentence when this host must not be prompted right now, otherwise null. */
+    fun blockedMessage(host: String, now: Long = System.currentTimeMillis()): String? {
+        val key = rootDomain(host)
+        val h = health[key] ?: return null
+        if (h.blockedUntil <= now) return null
+        val mins = ((h.blockedUntil - now + 59_999) / 60_000).coerceAtLeast(1)
+        val why = h.reason.takeIf { it.isNotBlank() }?.let { "：$it" } ?: ""
+        return "「$host」的人机验证当前完不成$why。已暂停 $mins 分钟不再弹窗——" +
+            "多为网络拿不到验证资源（Cloudflare 的验证节点常只有 IPv6），换网络/开 IPv6 或换代理后再试。"
+    }
+
+    fun isBlocked(host: String): Boolean = blockedMessage(host) != null
+
+    /** User asked to try again anyway (e.g. after switching network). */
+    fun clearHealth(host: String) { health.remove(rootDomain(host)); persist() }
 
     fun markBrowserOnly(host: String) {
         ensureLoaded()
@@ -151,10 +218,10 @@ object SiteSessions {
         identities.remove(rootDomain(host)); persist()
     }
 
-    fun clear() { identities.clear(); persist() }
+    fun clear() { identities.clear(); health.clear(); persist() }
 
     /** Tests only: drop in-memory state so a re-[attach] proves the file is what carries it. */
-    internal fun detachForTest() { identities.clear(); loaded = false; file = null }
+    internal fun detachForTest() { identities.clear(); health.clear(); loaded = false; file = null }
 
     /** `www.example.co.uk` → `example.co.uk`, `missav.ws` → `missav.ws`. */
     fun rootDomain(host: String): String {
@@ -171,10 +238,13 @@ object SiteSessions {
     private fun load() {
         loaded = true
         val f = file?.takeIf { it.isFile } ?: return
+        val text = runCatching { f.readText() }.getOrNull() ?: return
+        // v2 file: {"identities":[…],"health":[…]} — v1 was a bare identities array, still accepted.
+        val identArr = runCatching { org.json.JSONArray(text) }.getOrNull()
+            ?: runCatching { org.json.JSONObject(text).optJSONArray("identities") }.getOrNull()
         runCatching {
-            val arr = org.json.JSONArray(f.readText())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
+            for (i in 0 until (identArr?.length() ?: 0)) {
+                val o = identArr?.optJSONObject(i) ?: continue
                 val host = o.optString("host"); if (host.isEmpty()) continue
                 val ua = o.optString("ua"); if (ua.isEmpty()) continue
                 identities[host] = SiteIdentity(
@@ -188,14 +258,27 @@ object SiteSessions {
                 )
             }
         }
+        runCatching {
+            val hArr = org.json.JSONObject(text).optJSONArray("health") ?: return@runCatching
+            for (i in 0 until hArr.length()) {
+                val o = hArr.optJSONObject(i) ?: continue
+                val host = o.optString("host"); if (host.isEmpty()) continue
+                health[host] = VerifyHealth(
+                    failures = o.optInt("failures"),
+                    lastFailAt = o.optLong("lastFailAt"),
+                    blockedUntil = o.optLong("blockedUntil"),
+                    reason = o.optString("reason"),
+                )
+            }
+        }
     }
 
     private fun persist() {
         val f = file ?: return
         runCatching {
-            val arr = org.json.JSONArray()
+            val identArr = org.json.JSONArray()
             for ((host, id) in identities) {
-                arr.put(
+                identArr.put(
                     org.json.JSONObject()
                         .put("host", host).put("ua", id.ua).put("platform", id.platform)
                         .put("platformVersion", id.platformVersion).put("model", id.model)
@@ -203,8 +286,15 @@ object SiteSessions {
                         .put("browserOnly", id.browserOnly)
                 )
             }
+            val hArr = org.json.JSONArray()
+            for ((host, h) in health) {
+                hArr.put(
+                    org.json.JSONObject().put("host", host).put("failures", h.failures)
+                        .put("lastFailAt", h.lastFailAt).put("blockedUntil", h.blockedUntil).put("reason", h.reason)
+                )
+            }
             f.parentFile?.mkdirs()
-            f.writeText(arr.toString())
+            f.writeText(org.json.JSONObject().put("identities", identArr).put("health", hArr).toString())
         }
     }
 }
