@@ -68,7 +68,7 @@ object DohDns : Dns {
         "64.33.99.", "64.66.163.", "65.104.202.", "65.160.219.", "66.45.252.", "72.14.205.",
         "128.121.126.", "169.208.98.", "173.201.216.",
         "31.13.", "66.220.", "162.125.", "199.16.", "199.59.", "128.242.", "157.240.",
-        "179.60.", "185.60.", "202.160.",
+        "179.60.", "185.60.", "202.160.", "156.233.",
     )
 
     private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
@@ -141,12 +141,12 @@ object DohDns : Dns {
     }
 
     /**
-     * 依次问服务商：拿到第一份答案后再问另一家交叉验证——
-     * 两家对得上 = 采信；对不上且另一家不像投毒 = 用另一家；都像投毒就继续问下一家。
+     * 依次问服务商，**第一个不像投毒的答案就采信**（不再交叉验证：实测阿里/腾讯都会不时回投毒地址，
+     * 交叉验证反而会把腾讯的好答案换掉；顺序本身就代表了信任等级）。
      */
     private fun queryDoh(hostname: String): List<InetAddress> {
         var lastErr: Exception? = null
-        for ((index, base) in providers.withIndex()) {
+        for (base in providers) {
             val addrs = try {
                 askProvider(base, hostname)
             } catch (e: Exception) {
@@ -161,17 +161,6 @@ object DohDns : Dns {
             if (addrs.all { isPoison(it.hostAddress.orEmpty()) }) {
                 lastErr = IllegalStateException("$label 应答疑似投毒：${addrs.joinToString(",") { it.hostAddress.orEmpty() }}")
                 continue
-            }
-            val other = providers.getOrNull(index + 1)
-            if (other != null) {
-                val second = runCatching { askProvider(other, hostname) }.getOrNull()
-                if (!second.isNullOrEmpty() && !second.containsAll(addrs) && !addrs.containsAll(second) &&
-                    second.any { !isPoison(it.hostAddress.orEmpty()) }
-                ) {
-                    // 两份不一致，且另一家不像投毒：更可能是真的
-                    lastProvider = other.substringAfter("://").substringBefore("/")
-                    return second
-                }
             }
             lastProvider = label
             return addrs
