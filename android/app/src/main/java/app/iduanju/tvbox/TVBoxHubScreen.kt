@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +79,7 @@ import app.iduanju.ui.components.pressClick
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val DockSpace = 112.dp
@@ -194,17 +196,21 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
     var filterFor by remember(pane) { mutableStateOf<String?>(null) }
     val tabs = remember(home, pane.loading, pane.category.isEmpty()) { buildList { if (home == null || home.items.isNotEmpty() || pane.loading && pane.category.isEmpty()) add("" to "推荐"); home?.categories?.forEach { add(it.id to it.name) } } }
     if (tabs.size > 1) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        ChipRow(tabs, tabs.firstOrNull { it.first == pane.category } ?: tabs.first(), { it.second }, { pane.selectCategory(it.first) }, modifier = Modifier.weight(1f))
+        ChipRow(tabs, tabs.firstOrNull { it.first == pane.category } ?: tabs.first(), { it.second }, { pane.category = it.first }, modifier = Modifier.weight(1f))
         if (pane.category.isNotEmpty() && pane.filters(pane.category).isNotEmpty()) {
             val on = pane.picked(pane.category).isNotEmpty()
             RoundIconButton(Icons.Rounded.Tune, "筛选", if (on) app.iduanju.ui.components.Tone.Accent else app.iduanju.ui.components.Tone.Glass, 32.dp) { filterFor = pane.category }
             Spacer(Modifier.width(16.dp))
         }
     }
+    // Each tab keeps the items (in the pane) but never the scroll: a state of its own per entry, pinned to the top
+    // once the first row is laid out, so switching tabs cannot land half way down a category.
     if (pane.category.isEmpty()) {
         LaunchedEffect(pane) { pane.show(null) }
         val items = home?.items.orEmpty()
-        PosterGrid(pane.homeGrid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
+        val grid = remember { LazyGridState() }
+        PinGridToTop(grid)
+        PosterGrid(grid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) { ContinueRow(onPlay) }
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 SectionHeader2("推荐", site.site.name, inset = 0.dp, modifier = Modifier.padding(top = 4.dp)) { if (pane.loading && items.isNotEmpty()) TvSpinner(16) else MoreLink("刷新", Icons.Rounded.Refresh) { pane.refresh() } }
@@ -213,16 +219,31 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
     } else {
         val list = pane.list(pane.category, pane.picked(pane.category))
         LaunchedEffect(list) { pane.show(list) }
-        key(list) { PagedList(list) { open(it) } }
+        val grid = remember { LazyGridState() }
+        PinGridToTop(grid)
+        key(list) { PagedList(list, open, grid) }
     }
     filterFor?.let { tid -> FilterSheet(pane, tid) { filterFor = null } }
 }
 
+/**
+ * Opens a grid at its top, after the layout can take the request. `requestScrollToItem` is only honoured by a
+ * measure that happens while the grid is attached, so resetting the pane's state on the chip click did nothing:
+ * the new tab's grid is measured a frame later and kept the offset of the tab before it.
+ */
 @Composable
-private fun PagedList(list: VodListState, open: (VodItem) -> Unit) {
+private fun PinGridToTop(grid: LazyGridState) {
+    LaunchedEffect(grid) {
+        snapshotFlow { grid.layoutInfo.totalItemsCount }.first { it > 0 }
+        if (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0) grid.scrollToItem(0)
+    }
+}
+
+@Composable
+private fun PagedList(list: VodListState, open: (VodItem) -> Unit, grid: LazyGridState = list.grid) {
     LaunchedEffect(list) { list.ensure() }
-    LoadMore(list.grid, !list.loading && list.error == null) { list.load() }
-    PosterGrid(list.grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }) })
+    LoadMore(grid, !list.loading && list.error == null) { list.load() }
+    PosterGrid(grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }) })
 }
 
 @Composable
