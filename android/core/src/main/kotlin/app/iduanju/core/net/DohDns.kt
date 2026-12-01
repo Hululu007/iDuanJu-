@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit
  * JSON DoH（DNS over HTTPS）解析器：给所有 OkHttp 客户端用，绕开被投毒/被劫持的系统解析。
  *
  * 设计要点（改之前先读这段）：
- * 1. 走 JSON API 而不是 RFC 8484 二进制：`dns.alidns.com/resolve`（国内快）→ 失败再退 `cloudflare-dns.com/dns-query`（海外）。
+ * 1. 走 JSON API 而不是 RFC 8484 二进制：`doh.pub`（腾讯，实测国内返回真 IP）→ `dns.alidns.com`（阿里，备用）
+ *    → `cloudflare-dns.com`（海外 / 出差）。任何一家返回的 A 记录全部落在投毒名单里，就当它被污染，换下一家。
  * 2. 5 分钟内存缓存（成功）；失败也缓存 60 秒，避免对同一个解析不了的域名反复等超时（每个请求都卡 4 秒会很卡）。
  * 3. **任何失败都静默回落系统 DNS**：DoH 挂了、被代理拦了、机场不给 443 的时候，绝不能连带把整个 App 弄断网。
  * 4. 解释器自己的 OkHttp 客户端显式用 `Dns.SYSTEM` 引导（bootstrap），否则会递归解析 dns.alidns.com 自己。
@@ -43,8 +44,23 @@ object DohDns : Dns {
     }
 
     private val providers = listOf(
+        // 实测（小米9 / 2026-12）：阿里 DoH 对大量被墙域名会返回投毒 IP（如 221.228.32.13、66.254.114.41），
+        // 腾讯 doh.pub 同一批域名返回的是真 IP（Cloudflare 段），所以腾讯排第一、阿里作备用、Cloudflare 最后回落。
+        "https://doh.pub/dns-query?type=1&name=",
         "https://dns.alidns.com/resolve?type=1&name=",
         "https://cloudflare-dns.com/dns-query?type=1&name=",
+    )
+
+    /**
+     * 长期被用来做 DNS 投毒 / 黑洞的固定地址（多个公开投毒列表的交集）。
+     * 某家 DoH 返回的 A 记录**全部**落在里面时，视为这家被污染，继续问下一家。
+     */
+    private val poison = setOf(
+        "221.228.32.13", "243.185.187.39", "59.24.3.173", "203.98.7.65", "46.82.174.68",
+        "78.16.49.15", "8.7.198.45", "93.46.8.89", "159.106.121.75", "37.61.54.158",
+        "4.36.66.178", "64.33.88.161", "64.33.99.47", "64.66.163.251", "65.104.202.252",
+        "65.160.219.113", "66.45.252.237", "72.14.205.99", "72.14.205.104", "128.121.126.139",
+        "159.24.3.173", "169.208.98.102", "173.201.216.6",
     )
 
     private val IPV4 = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
@@ -109,8 +125,13 @@ object DohDns : Dns {
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                     val body = resp.body?.string().orEmpty()
                     val addrs = parseAnswer(body)
+                    // 全部命中投毒名单 = 这家被污染，换下一家
+                    if (addrs.isNotEmpty() && addrs.none { it.hostAddress !in poison }) {
+                        lastErr = IllegalStateException("可疑投毒应答 ${addrs.joinToString(",") { it.hostAddress.orEmpty() }}")
+                        return@use
+                    }
                     if (addrs.isNotEmpty()) {
-                        lastProvider = base
+                        lastProvider = base.substringBefore("?").substringAfter("://")
                         return addrs
                     }
                     lastErr = IllegalStateException("空应答")
