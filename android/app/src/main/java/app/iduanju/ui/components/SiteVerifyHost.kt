@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -30,10 +31,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.iduanju.core.plugin.VerifyResult
 import app.iduanju.ui.theme.IdjThemeColors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Visible user-interactive WebView verification modal (mirrors iOS `SiteVerifySheet`).
@@ -45,7 +48,7 @@ object SiteVerifyHost {
         val title: String,
         val url: String,
         val extraCookieUrls: List<String> = emptyList(),
-        val finish: (cookies: String?, ua: String?) -> Unit,
+        val finish: (cookies: String?, ua: String?, detail: String?) -> Unit,
     )
 
     var pending by mutableStateOf<Pending?>(null)
@@ -54,26 +57,34 @@ object SiteVerifyHost {
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    /** How long the sheet may sit on an unchanged challenge page before it gives up by itself. */
+    const val GIVE_UP_MS = 45_000L
+
     /**
      * Blocks the calling IO thread while the user completes verification in the visible WebView dialog.
-     * Returns true if the user completed verification and cookies were synced, false on cancel/timeout.
+     * Returns [VerifyResult.Passed] when cookies were synced, otherwise a failure carrying the reason —
+     * a challenge page whose resources never load (e.g. an IPv6-only shard on an IPv4-only network) can never
+     * be passed, so the caller must stop asking instead of reopening this sheet forever.
      */
     fun requestUserVerificationBlocking(
         title: String,
         url: String,
         extraCookieUrls: List<String> = emptyList(),
         onSynced: (cookies: String, ua: String) -> Unit,
-    ): Boolean {
-        if (Looper.myLooper() == Looper.getMainLooper()) return false
+    ): VerifyResult {
+        if (Looper.myLooper() == Looper.getMainLooper()) return VerifyResult.failed("不能在主线程上做验证")
         synchronized(lock) {
             val latch = CountDownLatch(1)
             val completed = AtomicBoolean(false)
             val resultOk = AtomicBoolean(false)
-            val finishFn: (String?, String?) -> Unit = { cookies, ua ->
+            val detail = AtomicReference<String?>(null)
+            val finishFn: (String?, String?, String?) -> Unit = { cookies, ua, d ->
                 if (completed.compareAndSet(false, true)) {
                     if (cookies != null) {
-                        onSynced(cookies, ua.orEmpty())
+                        runCatching { onSynced(cookies, ua.orEmpty()) }
                         resultOk.set(true)
+                    } else {
+                        detail.set(d)
                     }
                     mainHandler.post { pending = null }
                     latch.countDown()
@@ -82,11 +93,13 @@ object SiteVerifyHost {
             mainHandler.post {
                 pending = Pending(title = title, url = url, extraCookieUrls = extraCookieUrls, finish = finishFn)
             }
-            latch.await(180, TimeUnit.SECONDS)
+            // The sheet itself bows out after GIVE_UP_MS; this is only the backstop.
+            latch.await(120, TimeUnit.SECONDS)
             if (completed.compareAndSet(false, true)) {
+                detail.set("验证页 120 秒没有回应")
                 mainHandler.post { pending = null }
             }
-            return resultOk.get()
+            return if (resultOk.get()) VerifyResult.Passed else VerifyResult.failed(detail.get())
         }
     }
 }
@@ -99,6 +112,9 @@ fun SiteVerifyHostOverlay() {
     var webView by remember(req) { mutableStateOf<WebView?>(null) }
     var pageTitle by remember(req) { mutableStateOf("") }
     var autoDone by remember(req) { mutableStateOf(false) }
+    // Why the challenge page could not load, when we can tell (the verification payload lives on
+    // challenges.cloudflare.com, and some of its shard hosts publish AAAA records only).
+    var loadError by remember(req) { mutableStateOf<String?>(null) }
 
     fun completeWithCurrentCookies() {
         val cm = CookieManager.getInstance()
@@ -131,11 +147,11 @@ fun SiteVerifyHostOverlay() {
         }
         val cookies = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
         val ua = runCatching { webView?.settings?.userAgentString }.getOrNull().orEmpty()
-        req.finish(cookies, ua)
+        req.finish(cookies, ua, null)
     }
 
     Dialog(
-        onDismissRequest = { req.finish(null, null) },
+        onDismissRequest = { req.finish(null, null, loadError ?: "已关闭验证页") },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
         Column(
@@ -149,7 +165,7 @@ fun SiteVerifyHostOverlay() {
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlassTextButton("取消", color = c.secondary, fontSize = 16.sp) { req.finish(null, null) }
+                GlassTextButton("取消", color = c.secondary, fontSize = 16.sp) { req.finish(null, null, loadError ?: "已取消") }
                 val isLoginFlow = req.title.contains("登录")
                 Text(
                     if (isLoginFlow) req.title else "${req.title} · 站点验证",
@@ -172,14 +188,14 @@ fun SiteVerifyHostOverlay() {
                 val isLoginFlow = req.title.contains("登录")
                 Icon(Icons.Outlined.Shield, null, Modifier.size(18.dp), tint = c.accentWarm)
                 Text(
-                    if (isLoginFlow) {
+                    loadError ?: if (isLoginFlow) {
                         if (pageTitle.isNotEmpty()) "请在下方完成账号登录后，点击右上角「完成」同步会话 · $pageTitle"
                         else "请在下方页面完成账号登录，登录成功后点击右上角「完成」返回"
                     } else {
                         if (pageTitle.isNotEmpty()) "请在下方完成人机验证后点击右上角「完成」 · $pageTitle"
                         else "请在下方页面完成人机验证，验证通过后点击右上角「完成」返回"
                     },
-                    color = c.secondary,
+                    color = if (loadError != null) c.accentWarm else c.secondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     maxLines = 3,
@@ -240,6 +256,20 @@ fun SiteVerifyHostOverlay() {
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 runCatching { CookieManager.getInstance().flush() }
                             }
+                            // The challenge payload comes from challenges.cloudflare.com; when that host is not
+                            // reachable (its shard publishes AAAA records only and this network is IPv4-only) the
+                            // page can never finish. Keep the reason so the sheet can say so instead of hanging.
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                val u = request?.url?.toString().orEmpty()
+                                val host = runCatching { Uri.parse(u).host }.getOrNull().orEmpty()
+                                val detail = error?.description?.toString().orEmpty()
+                                if (request?.isForMainFrame == true) {
+                                    loadError = "验证页打不开（${detail.ifEmpty { host }}）"
+                                } else if (u.contains("challenges.cloudflare.com") ||
+                                    error?.errorCode == ERROR_HOST_LOOKUP || error?.errorCode == ERROR_CONNECT) {
+                                    loadError = "${host.ifEmpty { "验证资源" }} 连不上（${detail.ifEmpty { "网络错误" }}）"
+                                }
+                            }
                         }
                         webView = this
                         loadUrl(req.url)
@@ -262,8 +292,10 @@ fun SiteVerifyHostOverlay() {
     // close the sheet by itself, keeping the 完成 button only as a manual escape — asking the user to tap on every
     // request is what made the wall feel like an endless loop.
     LaunchedEffect(req) {
+        var waited = 0L
         while (!autoDone) {
             kotlinx.coroutines.delay(700)
+            waited += 700
             if (webView == null) continue
             val cookie = runCatching { CookieManager.getInstance().getCookie(req.url) }.getOrNull().orEmpty()
             val hasClearance = cookie.split(';').any { it.trim().startsWith("cf_clearance=") }
@@ -271,6 +303,16 @@ fun SiteVerifyHostOverlay() {
             if (hasClearance || titleOk) {
                 autoDone = true
                 completeWithCurrentCookies()
+                continue
+            }
+            // Stuck: a challenge whose resources cannot load will never pass, so stop wasting the user's time.
+            val err = loadError
+            if (err != null && waited >= 12_000) {
+                autoDone = true
+                req.finish(null, null, err)
+            } else if (waited >= SiteVerifyHost.GIVE_UP_MS) {
+                autoDone = true
+                req.finish(null, null, err ?: "验证页 ${SiteVerifyHost.GIVE_UP_MS / 1000} 秒没有通过")
             }
         }
     }

@@ -65,7 +65,7 @@ class SiteCFTest {
             prompts++
             // What SiteVerifyHost does: sync the cookies it earned plus the UA of the WebView that earned them.
             h.rememberVerified(url, "cf_clearance=abc123; __cf_bm=bm1", "Mozilla/5.0 (Linux; Android 11; MI 9; wv) Chrome/130.0.6723.86 Mobile Safari/537.36")
-            true
+            VerifyResult.Passed
         }
         var n = 0
         h.fixture = { _, _ -> if (n++ == 0) challenge else ok }
@@ -133,7 +133,7 @@ class SiteCFTest {
     @Test fun unpassableWallStopsAfterMaxRetries() {
         val h = host()
         var prompts = 0
-        h.onVerifyRequired = { url -> prompts++; h.rememberVerified(url, "cf_clearance=x", "WebViewUA"); true }
+        h.onVerifyRequired = { url -> prompts++; h.rememberVerified(url, "cf_clearance=x", "WebViewUA"); VerifyResult.Passed }
         h.fixture = { _, _ -> challenge }
         val e = runCatching { call(h, "https://missav.ws/cn") }.exceptionOrNull()
         assertNotNull("must throw instead of returning the challenge HTML as success", e)
@@ -145,7 +145,7 @@ class SiteCFTest {
     @Test fun secondPromptWithinWindowIsSuppressed() {
         val h = host()
         var prompts = 0
-        h.onVerifyRequired = { url -> prompts++; h.rememberVerified(url, "cf_clearance=x", "WebViewUA"); true }
+        h.onVerifyRequired = { url -> prompts++; h.rememberVerified(url, "cf_clearance=x", "WebViewUA"); VerifyResult.Passed }
         h.fixture = { _, _ -> challenge }
         runCatching { call(h, "https://missav.ws/a") }
         val first = prompts
@@ -194,5 +194,80 @@ class SiteCFTest {
         assertEquals("missav.ws", SiteSessions.rootDomain("www.missav.ws"))
         assertEquals("baozimh.com", SiteSessions.rootDomain("cn.baozimh.com"))
         assertEquals("example.com.cn", SiteSessions.rootDomain("a.example.com.cn"))
+    }
+
+    /**
+     * The wall nobody can pass: Cloudflare's challenge payload comes from `brunhild.challenges.cloudflare.com`,
+     * which is published with AAAA records only, so an IPv4-only network can never finish the challenge. After
+     * [SiteSessions.MAX_VERIFY_FAILURES] attempts the sheet must stay shut and the error must say why — the old
+     * behaviour was to reopen it on every request, forever.
+     */
+    @Test fun repeatedFailuresStopAskingAndExplainWhy() {
+        val h = host()
+        var prompts = 0
+        h.onVerifyRequired = {
+            prompts++
+            VerifyResult.failed("brunhild.challenges.cloudflare.com 连不上（net::ERR_ADDRESS_UNREACHABLE）")
+        }
+        h.fixture = { _, _ -> challenge }
+
+        val e1 = runCatching { call(h, "https://missav.ws/a") }.exceptionOrNull()
+        assertTrue(e1 is PluginException)
+        assertTrue("the sheet's own reason must reach the user, got: ${e1!!.message}", e1.message!!.contains("brunhild"))
+        assertEquals(1, prompts)
+
+        // Clear the prompt gate on purpose: the failure budget, not the gate, must be what stops the third ask.
+        VerifyPromptGate.resetAll()
+        runCatching { call(h, "https://missav.ws/b") }
+        assertEquals(2, prompts)
+        assertTrue(SiteSessions.isBlocked("missav.ws"))
+
+        VerifyPromptGate.resetAll()
+        val e3 = runCatching { call(h, "https://missav.ws/c") }.exceptionOrNull()
+        assertEquals("the sheet must not reopen once the budget is spent", 2, prompts)
+        assertTrue("must explain instead of silently failing: ${e3?.message}", e3!!.message!!.contains("暂停"))
+        assertTrue(e3.message!!.contains("IPv6"))
+    }
+
+    @Test fun passingVerificationClearsTheFailureBudget() {
+        val h = host()
+        var allowPass = false
+        var passed = false
+        h.onVerifyRequired = { url ->
+            if (allowPass) {
+                h.rememberVerified(url, "cf_clearance=ok", "WebViewUA")
+                passed = true
+                VerifyResult.Passed
+            } else VerifyResult.failed("x")
+        }
+        // The wall stands until the sheet actually passes — that is what makes the retry meaningful.
+        h.fixture = { _, _ -> if (passed) ok else challenge }
+        runCatching { call(h, "https://missav.ws/a") }
+        assertEquals(1, SiteSessions.healthOf("missav.ws").failures)
+
+        allowPass = true
+        VerifyPromptGate.resetAll()
+        assertEquals(200, call(h, "https://missav.ws/b").getInt("status"))
+        assertEquals(0, SiteSessions.healthOf("missav.ws").failures)
+        assertFalse(SiteSessions.isBlocked("missav.ws"))
+    }
+
+    @Test fun blockLiftsAfterItsWindow() {
+        SiteSessions.onVerifyFailed("missav.ws", "x")
+        SiteSessions.onVerifyFailed("missav.ws", "x")
+        assertTrue(SiteSessions.isBlocked("missav.ws"))
+        assertNull("after the cooldown the sheet may come back",
+            SiteSessions.blockedMessage("missav.ws", System.currentTimeMillis() + SiteSessions.BLOCK_MS + 1_000))
+    }
+
+    @Test fun healthSurvivesRestart() {
+        val f = File(dir, "sessions2.json")
+        SiteSessions.attach(f)
+        SiteSessions.onVerifyFailed("missav.ws", "brunhild 连不上")
+        SiteSessions.onVerifyFailed("missav.ws", "brunhild 连不上")
+        SiteSessions.detachForTest()
+        SiteSessions.attach(f)
+        assertTrue(SiteSessions.isBlocked("missav.ws"))
+        assertTrue(SiteSessions.healthOf("missav.ws").reason.contains("brunhild"))
     }
 }

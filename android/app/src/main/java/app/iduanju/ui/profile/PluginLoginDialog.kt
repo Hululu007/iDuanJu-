@@ -80,12 +80,12 @@ fun PluginLoginDialog(
             }
         }.distinct()
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
+            val res = withContext(Dispatchers.IO) {
                 SiteVerifyHost.requestUserVerificationBlocking("$pluginName 登录", url, extraUrls) { rawCookies, ua ->
                     ia.plugins.importWebCookies(pluginId, url, rawCookies, ua)
                 }
             }
-            if (ok) {
+            if (res.ok) {
                 val prof = accounts.refreshProfile(pluginId, pullAfter = true)
                 if (prof != null) {
                     onLoggedIn(prof.nickname)
