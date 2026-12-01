@@ -30,4 +30,22 @@ class AppReleaseTest {
     }
 
     @Test fun noneWhenEmpty() { assertNull(AppRelease.newestAndroid("[]")) }
+
+    /** 后缀版本（1.0.5.1）必须比 1.0.5 新——这是自有修复能被应用内升级收到的唯一前提。 */
+    @Test fun fourPartSuffixIsNewer() {
+        assertEquals(listOf(1, 0, 5, 1), AppRelease.parseVersion("v1.0.5.1-android"))
+        assertTrue(AppRelease.compare(listOf(1, 0, 5, 1), listOf(1, 0, 5)) > 0)
+        assertTrue(AppRelease.compare(listOf(1, 0, 5, 10), listOf(1, 0, 5, 2)) > 0)
+        assertEquals(0, AppRelease.compare(listOf(1, 0, 6), listOf(1, 0, 6, 0)))
+        // 反面教材：1.0.5-fix1 会被截成 [1, 0, 5]，与 1.0.5 相等 → 永远收不到升级（RELEASE.md 禁止）
+        assertEquals(listOf(1, 0, 5), AppRelease.parseVersion("1.0.5-fix1-android"))
+        assertEquals(0, AppRelease.compare(listOf(1, 0, 5), AppRelease.parseVersion("1.0.5-fix1-android")!!))
+    }
+
+    @Test fun picksNewestSuffixRelease() {
+        val json = "[" + listOf(rel("v1.0.5-android"), rel("v1.0.5.2-android"), rel("v1.0.5.10-android")).joinToString(",") + "]"
+        val r = AppRelease.newestAndroid(json)!!
+        assertEquals("v1.0.5.10-android", r.tag)
+        assertEquals("1.0.5.10", r.versionName)
+    }
 }

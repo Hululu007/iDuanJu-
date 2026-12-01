@@ -1,0 +1,147 @@
+# 发版手册（Android 应用内升级 / 正式 Release）
+
+这份文档是**可执行的**：照做就能发一个能被应用内升级收到的 Android 版本。
+规则由 `scripts/android-version.sh` 强制，不靠记忆。
+
+- 本仓应用内升级读的是 **`feyakit/iDuanJu` 自己的 Release**，不是上游（上游包签名不同，装不上去）。
+  代码：`android/core/.../update/AppRelease.kt`（解析）、`android/app/.../update/AppUpdater.kt`（下载/校验/安装）。
+- 唯一会创建 Release 的 workflow 是 **`release-on-tag.yml`**（推 `v*` tag 或手动 dispatch 一个已存在的 tag）。
+  `package.yml` 只有 `workflow_dispatch`、`permissions: contents: read`，**只出 artifact，不发 Release**。
+- 客户端只认 **tag 以 `-android` 结尾、非 draft、带 `.apk` 资产** 的 Release（**不排除 prerelease**，见 ④），按 tag 里的版本号判断新旧。
+
+---
+
+## 1. 版本号规则
+
+| 场景 | versionName | versionCode | 推的 tag | CI 产出的 Release |
+|---|---|---|---|---|
+| 跟上游 1.0.5 | `1.0.5-android` | `1050` | `v1.0.5` | `v1.0.5-android`（APK）+ `v1.0.5`（iOS/macOS/Windows） |
+| 自有修复 1 | `1.0.5.1-android` | `1051` | `v1.0.5.1` | `v1.0.5.1-android` + `v1.0.5.1` |
+| 自有修复 2 | `1.0.5.2-android` | `1052` | `v1.0.5.2` | … |
+| 上游升到 1.0.6 | `1.0.6-android` | `1060` | `v1.0.6` | 后缀归零 |
+
+- **版本号跟上游**：上游发 1.0.5，本仓就写 `1.0.5`，不自造 1.0.5-fork。
+- **自有修复加第四位纯数字**：`1.0.5.1`、`1.0.5.2`……上游升到 1.0.6 时后缀归零。
+- **versionCode = 上游 versionCode × 10 + 后缀序**。上游 1.0.5 的 code 是 105 → 本仓 1050 / 1051 / 1052。
+- 上游升版时上游 code 变了，脚本要求你显式给出（`scripts/android-version.sh 1.0.6 106`），避免猜。
+
+```bash
+scripts/android-version.sh --check          # 校验当前文件是否符合规则（不合规 exit 1）
+scripts/android-version.sh 1.0.5.1          # 写 versionName/versionCode + 同步 android/README.md
+scripts/android-version.sh 1.0.5.2 --dry-run # 只算不写
+```
+
+### 硬约束（违反 → 应用内升级静默失效，或把测试包推给所有人）
+
+**① 后缀必须是纯数字点分，不能用 `1.0.5-fix1`。**
+`AppRelease.parseVersion` 的正则是 `^v?(\d+(?:\.\d+)*)`，遇到 `-` 就停：
+
+- `1.0.5-fix1-android` → `[1, 0, 5]`，与 `1.0.5` **相等**，`compare` 返回 0，永远不提示更新；
+- `1.0.5.1-android` → `[1, 0, 5, 1]`，`compare` 补 0 后 `[1,0,5,1] > [1,0,5,0]` ✓。
+
+单测锁死这条：`android/core/src/test/kotlin/app/iduanju/core/AppReleaseTest.kt` 的 `fourPartSuffixIsNewer`。
+
+**② versionCode 必须严格递增**，否则系统拒绝覆盖安装（`INSTALL_FAILED_VERSION_DOWNGRADE`），
+而应用内升级会表现为「下载完点安装没反应」。脚本已加单调性检查。
+注意本仓已从旧规则的 `105` 迁到 `1050`：`1050 > 105`，已装 `1.0.5 (105)` 的设备能正常覆盖。
+
+**③ 必须用分发证书签名，且证书不能换。**
+keystore 来自仓库 secrets：
+
+| secret | 用途 |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | 分发 keystore（base64） |
+| `ANDROID_KEYSTORE_PASSWORD` | store/key 密码（alias 固定 `iduanju`） |
+
+本仓分发证书 SHA-256：`76d0741aa40b74d44d1cd75658ce8b5d19816fcf487de3e3c6e89d0500c680f1`
+（`CN=feyakit, OU=iDuanJu fork`，notBefore 2026-11-30）。CI 在 `release-on-tag.yml` /
+`publish-existing.yml` 里钉死这个值——换证书等于换签名，**老用户必须先卸载才能装新包（会丢本地数据）**，
+所以只在明确决定换证书时改那两行。
+
+> **已验证（2026-12-01）**：CI 产物 run `46565368084` 的 `android-apk`（63,102,129 字节，
+> SHA-256 `92ed1f5d…`）与小米9 上已装的 `app.iduanju 1.0.5` 是同一个包、同一把证书
+> **`76d0741a…`**（前 8 位 `76d0741a`），即 CI 的 keystore 就是用户当前安装的那把 →
+> 后续正式版可**直接覆盖安装**，无需卸载、不丢数据，应用内升级路径成立。
+> 此前 CI 里钉的是 `a0750fb0…`（旧/上游证书），会让 publish 步骤 `grep -qi` 直接失败，已在本仓修正。
+
+### ④ 客户端不区分 prerelease —— **需用户选择**
+
+`AppRelease.newestAndroid()` 只跳过 `draft`，**不跳过 `prerelease`**：
+
+```kotlin
+if (r.optBoolean("draft") || !tag.endsWith("-android")) continue   // 没有 prerelease 判断
+```
+
+所以一个 `-android` 结尾、带 `.apk` 的**预发布**也会被当成正式新版推给所有用户。
+两种做法，二选一（**待用户拍板，默认按 (a) 执行**）：
+
+- **(a) 只靠命名约定（零改动，推荐先用这条）**
+  测试包 tag 一律**不以 `-android` 结尾**（例如 `test-20261201-105lp`）；只有要推给用户的包才用
+  `vX.Y.Z[.n]-android`。现网唯一的 `test-20261201-105lp` 正是这样，当前不会被推送。
+- **(b) 改代码过滤（更保险，但会禁掉灰度）**
+  在 `newestAndroid()` 里加 `r.optBoolean("prerelease")` 跳过，约 1 行 + 单测。
+  代价：以后想用 prerelease 做灰度/内测推送就没了，需要另开通道。
+  这条**要单独开 PR 且需用户点头再合并**，本 PR 只写文档、不改代码。
+
+---
+
+## 2. 发版前检查清单
+
+- [ ] `scripts/android-version.sh --check` 通过，versionCode 比上一版大
+- [ ] 版本基线对齐上游（上游发新版时：`project.yml` 的 `MARKETING_VERSION` 同步改）
+- [ ] 想好 `docs/releases/v<tag>.md`（可选；存在则被用作 Release 说明，否则自动生成）
+- [ ] 测试包 tag 不以 `-android` 结尾（见 ④，否则会被当成正式版推给所有人）
+- [ ] tag 名形如 `v1.0.5.1`：以 `v` + 数字开头，**不要**以 `-android` 结尾（CI 会拒绝）
+- [ ] 同名 Release 不存在（CI 拒绝覆盖已存在的 Release，换后缀号重发）
+- [ ] 已合入 `main`（tag 从 main 的提交打；CI 用 tag 指向的提交构建）
+- [ ] 手机侧准备：`设置 → 应用 → i短剧 → 安装未知应用` 允许（首次升级时 App 会引导）
+
+## 3. 发版步骤
+
+```bash
+# 1) 改版本号（在 main 上，走 PR 合入）
+scripts/android-version.sh 1.0.5.1
+scripts/android-version.sh --check
+
+# 2) 可选：本地跑纯 JVM 单测（不需要 Android SDK）
+(cd android && ./gradlew :core:test --tests 'app.iduanju.core.AppReleaseTest')
+
+# 3) 合入 main 后打 tag 并推
+git tag v1.0.5.1 && git push origin v1.0.5.1
+```
+
+推 tag 后 `release on tag` 会并行构建 iOS / Android / macOS / Windows，再由 `publish` 汇总：
+
+1. `apksigner verify --print-certs` 校验签名证书 == 上表值；`aapt dump badging` 读版本；
+2. 校验 tag 形状、拒绝覆盖已存在的 Release；
+3. APK 重命名为 `iDuanJu-<version>-android.apk`，生成 `SHA256SUMS.txt`；
+4. 创建 **draft** 的 `v<ver>-android` 与 `v<tag>`；逐个校验资产 size 与 `digest`（`sha256:…`）；
+5. 两个都通过后**同一次运行内**去掉 draft / prerelease → 客户端几秒内就能查到。
+
+## 4. 发完怎么验收
+
+```bash
+export GH_CONFIG_DIR=$HOME/.config/gh
+gh release view v1.0.5.1-android -R feyakit/iDuanJu --json tagName,isDraft,isPrerelease,assets \
+  --jq '{tag:.tagName,draft:.isDraft,pre:.isPrerelease,assets:[.assets[]|{name,size,digest}]}'
+```
+
+- [ ] `isDraft=false`、`isPrerelease=false`
+- [ ] 资产名以 `.apk` 结尾（客户端只认 `*.apk`），size 和 digest 都在
+- [ ] 手机实测：旧版打开 App（启动自动检查，6 小时节流）或「我的 → 检查更新」→ 弹「发现新版本」→ 更新 → 安装 → **数据保留**
+
+客户端行为细节：自动检查最多每 6 小时一次、失败静默；「我的 → 检查更新」必定查询并报告结果；
+「忽略此版本」按 tag 记住，换 tag 后会再提示。
+
+## 5. 常见故障
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 点安装提示「应用未安装 / 解析包出错」 | 签名与已装包不一致 | 用同一 keystore；确实换过证书则卸载重装 |
+| 下载完点安装毫无反应 | versionCode 没涨 | 重新按规则递增后重发 |
+| 「检查更新」说已是最新 | tag 不以 `-android` 结尾 / Release 还是 draft / versionName 没涨 / 点过「忽略此版本」 | 对照第 1、4 节 |
+| CI publish 挂在 `grep -qi` 证书 | pin 与 keystore 不符 | 用 `apksigner verify --print-certs <apk>` 取新值，同步改两个 workflow |
+| `Release v1.0.5.1-android already exists; refusing to overwrite` | tag 复用 | 换后缀号（1.0.5.2）重发 |
+| 预发布包被当成正式版推给用户 | 测试包 tag 也以 `-android` 结尾了（客户端不看 prerelease） | 测试包改名重发，见 ④ |
+| 检查更新报「请求过于频繁」 | GitHub 未认证 API 限流（60 次/小时/IP） | 等一小时；或后续给客户端加 token 缓存 |
+| 提示「请允许安装未知应用」 | Android 8+ 需要 `REQUEST_INSTALL_PACKAGES` 授权 | 按引导去设置里允许，返回再点「安装」 |
