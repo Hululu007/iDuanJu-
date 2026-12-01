@@ -2,7 +2,7 @@
 
 原生 Kotlin + Jetpack Compose，目标与 iOS 功能对齐。计划见 [PLAN_ZH.md](PLAN_ZH.md)，进度见 [PROGRESS.md](PROGRESS.md)。
 
-当前版本：**1.0.5.1-android (1051)**（`versionName` / `versionCode` 见 `android/app/build.gradle.kts`）。版本号规则与发版步骤见根目录 [RELEASE.md](../RELEASE.md)，改版本号用 `scripts/android-version.sh`。
+当前版本：**1.0.5.2-android (1052)**（`versionName` / `versionCode` 见 `android/app/build.gradle.kts`）。版本号规则与发版步骤见根目录 [RELEASE.md](../RELEASE.md)，改版本号用 `scripts/android-version.sh`。
 
 下载：前往 [本仓 Releases](https://github.com/feyakit/iDuanJu/releases) 取对应 `*-android` 包，SHA-256 见 Release 说明。测试包（`test-*` tag）是预发布，`app.iduanju` 与上游包签名不同，不能互相覆盖安装。
 
