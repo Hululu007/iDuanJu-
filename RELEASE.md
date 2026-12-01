@@ -10,6 +10,10 @@
     构建逻辑与手动打包共用 `_android-apk.yml`，tag 版本与 `versionName` 不一致直接 fail、不构建。
   - **`release-on-tag.yml`（旧的“全平台”路径）**：推 `v*`（**不带** `-android`）会去建 iOS + macOS + Windows +
     Android 四条线。本项目只做移动端，**不要**推这种 tag，除非确实要发 PC 包。
+  - **`release-ios.yml`（iOS 未签名 ipa，跟 tag 并行）**：`release.yml` 收到同一个 tag 时它也在跑，
+    在 macOS 上构未签名 ipa，等 Android 的 Release 建好后再 `gh release upload` 挂到**同一个 Release**上
+    （不自己建 Release、不动 APK、不改 draft/prerelease）。它与 Android 发版**完全解耦**：它红了只说明 ipa 没出来，
+    APK 和 Release 照旧按 3~5 分钟出。iOS 构建逻辑只有一份 → `_ios-ipa.yml`（`package.yml` 手动打包也调它）。
   `package.yml` 只有 `workflow_dispatch`、`permissions: contents: read`，**只出 artifact（Android + iOS），不发 Release**；
   PC（Windows/macOS）两个 job 已移除，源码保留不再构建。
 - 客户端只认 **tag 以 `-android` 结尾、非 draft、带 `.apk` 资产** 的 Release（**不排除 prerelease**，见 ④），按 tag 里的版本号判断新旧。
@@ -95,6 +99,8 @@ if (r.optBoolean("draft") || !tag.endsWith("-android")) continue   // 没有 pre
 
 - [ ] `scripts/android-version.sh --check` 通过，versionCode 比上一版大
 - [ ] 版本基线对齐上游（上游发新版时：`project.yml` 的 `MARKETING_VERSION` 同步改）
+- [ ] `project.yml` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 与 tag 版本一致（iOS ipa 直接用它们，
+      不一致 `_ios-ipa.yml` 在构建前就 fail，不会发出对不上的包）
 - [ ] 想好 `docs/releases/v<tag>.md`（可选；存在则被用作 Release 说明，否则自动生成）
 - [ ] 测试包 tag 不以 `-android` 结尾（见 ④，否则会被当成正式版推给所有人）
 - [ ] tag 名形如 `v1.0.5.2-android`：以 `v` + 数字开头、**以 `-android` 结尾**（`release.yml` 只认这个形状；
@@ -166,3 +172,48 @@ gh release view v1.0.5.2-android -R feyakit/iDuanJu --json tagName,isDraft,isPre
 | 预发布包被当成正式版推给用户 | 测试包 tag 也以 `-android` 结尾了（客户端不看 prerelease） | 测试包改名重发，见 ④ |
 | 检查更新报「请求过于频繁」 | GitHub 未认证 API 限流（60 次/小时/IP） | 等一小时；或后续给客户端加 token 缓存 |
 | 提示「请允许安装未知应用」 | Android 8+ 需要 `REQUEST_INSTALL_PACKAGES` 授权 | 按引导去设置里允许，返回再点「安装」 |
+| Release 上没有 `.ipa` | `release ios`（`release-ios.yml`）失败了；iOS 慢（冷缓存 ~40 分钟） | 看那个 run 的日志；Actions → `release ios` → Run workflow 填同一个 tag 重跑，见第 6 节 |
+
+---
+
+## 6. iOS 未签名 ipa（自签用）
+
+一次推 tag `v<ver>-android` = **一个已签名 APK + 一个未签名 ipa**，挂在**同一个 Release** 上：
+
+| 谁出 | workflow | 耗时 | 产物 |
+|---|---|---|---|
+| Android | `release.yml`（`apk` → `publish`） | 3~5 分钟 | `iDuanJu-<ver>-android.apk` + `SHA256SUMS.txt`，Release 由它创建 |
+| iOS | `release-ios.yml`（并行，不参与建 Release） | **冷缓存 ~40 分钟**，暖缓存 10~20 分钟 | `iDuanJu-<ver>-unsigned.ipa` + `SHA256SUMS-ios.txt`，等 Release 出现后 `gh release upload` |
+
+- **两条线互不阻塞**：`release.yml` 一个字节都没改，Android 该多久还是多久；`release-ios.yml` 红了只是「这次没有 ipa」，
+  APK、Release、应用内升级全都不受影响。iOS 构建逻辑只有一份（`_ios-ipa.yml`），`package.yml` 手动打包也调它。
+- **ipa 一律未签名**：仓库里没有任何 Apple 证书/描述文件。安装要自己签：**全能签**、Sideloadly、AltStore、巨魔（TrollStore）都行。
+  bundle id `app.iduanju`、显示名「i短剧」、最低 iOS 16（改了 bundle id 等于换了一个 App，老用户要先用「导出备份」）。
+- **上传前硬校验**（任一条不过就不上传，宁缺勿错）：`CFBundleIdentifier=app.iduanju`、`CFBundleName` 与 `CFBundleDisplayName`=「i短剧」、
+  `CFBundleShortVersionString`=tag 版本、`CFBundleVersion`=versionCode 规则值（`(A*100+B*10+C)*10+第四位`）、
+  `Payload/STV.app/<CFBundleExecutable>` 非空、`CFBundleSupportedPlatforms` 含 `iPhoneOS`。
+  `project.yml` 的 `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` 必须等于 tag 版本，否则 `_ios-ipa.yml` 构建前就 fail。
+- **只加资产，不改 Release**：只 `gh release upload` ipa 与 `SHA256SUMS-ios.txt`；不建 Release、不覆盖已有 APK、
+  不动 `SHA256SUMS.txt`、不改 draft/prerelease（客户端 `AppRelease.newestAndroid()` 只认 `*.apk`，多一个 ipa 无影响）。
+- **手动回补**（某个 Release 缺 ipa 时）：
+
+```bash
+gh workflow run release-ios.yml -R feyakit/iDuanJu --ref main -f tag=v1.0.5.2-android   # 重跑一次 iOS 构建并自动上传
+# 或者直接拿那次 run 的 artifact 手动挂：
+gh run download <run-id> -n ios-unsigned -R feyakit/iDuanJu -D dist/ios
+gh release upload v1.0.5.2-android -R feyakit/iDuanJu dist/ios/iDuanJu-1.0.5.2-unsigned.ipa
+```
+
+- 本地自验（不需要 Xcode）：
+
+```bash
+python3 - <<'PY'
+import plistlib, zipfile
+with zipfile.ZipFile('iDuanJu-1.0.6.2-unsigned.ipa') as z:
+    info = plistlib.loads(z.read('Payload/STV.app/Info.plist'))
+print(info['CFBundleIdentifier'], info['CFBundleName'], info['CFBundleShortVersionString'], info['CFBundleVersion'])
+PY
+```
+
+> 首个 ipa：1.0.6.2 / build 1062，2026-12-01 手动挂到 `v1.0.6.2-android`（当时 `release-ios.yml` 还没上）。
+

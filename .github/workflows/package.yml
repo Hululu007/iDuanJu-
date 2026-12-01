@@ -11,55 +11,8 @@ permissions:
 jobs:
   ios:
     name: unsigned iOS package
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      # 只缓存 SPM 的 git 镜像（repositories/），不缓存 artifacts/。
-      # 原因：artifacts/ 里是按 URL 命名的二进制包，暖缓存恢复后 xcodebuild 仍要重新下载，
-      # 写进已存在的路径就报 "<URL> already exists in file system"——19 个 xcframework 全挂，
-      # xcodebuild exit 74（run 46567974255 的暖缓存 iOS 失败；46565368084 冷缓存成功）。
-      # 代价：每次运行重新下载 MPVKit / libass 等二进制包（多几分钟），换取不再随机失败。
-      # key 里的 repos-v2 让旧的（含 artifacts/ 的）缓存不再被 restore-keys 命中。
-      - uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
-          key: ${{ runner.os }}-swift-packages-repos-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
-          restore-keys: ${{ runner.os }}-swift-packages-repos-v2-
-      - name: Drop restored SPM artifact cache
-        shell: bash
-        run: |
-          # 兜底：万一命中了旧缓存（含 artifacts/），先把这份脏状态删掉再构建。
-          rm -rf "$HOME/Library/Caches/org.swift.swiftpm/artifacts" DerivedDataRelease/SourcePackages/artifacts
-      - name: Build unsigned IPA
-        env:
-          STV_RUN_TESTS: '0'
-          STV_BUILD_SIMULATOR: '0'
-        run: scripts/package.sh "$RUNNER_TEMP/dist"
-      - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-build-logs
-          path: ${{ runner.temp }}/dist/logs/*.log
-          if-no-files-found: ignore
-      - name: Save resolved Swift packages
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
-          key: ${{ runner.os }}-swift-packages-repos-v2-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-unsigned
-          path: |
-            ${{ runner.temp }}/dist/*.ipa
-          if-no-files-found: error
+    # iOS 构建逻辑只有一份：_ios-ipa.yml（release-ios.yml 发版时也调它）。
+    uses: ./.github/workflows/_ios-ipa.yml
 
   apk:
     name: Android APK

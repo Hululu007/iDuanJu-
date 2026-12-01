@@ -1,0 +1,166 @@
+name: release ios
+
+# 推 tag `v*-android` 时和 release.yml **并行**跑：macOS 上构未签名 ipa，
+# 等 Android 那边的 Release 建好，再用 `gh release upload` 把 ipa 挂到**同一个 Release**上。
+#
+# 为什么不塞进 release.yml：iOS 冷缓存要 ~40 分钟，Android 必须 3~5 分钟出包。
+# 这里单独一个 workflow，release.yml 一个字都不用改，Android 的出包时长和触发方式不变；
+# 本 workflow 挂了只会让「release ios」变红，APK / Release / 应用内升级完全不受影响。
+#
+# 手动回补（某个 Release 缺 ipa、或想重发一次）：
+#   gh workflow run release-ios.yml -R feyakit/iDuanJu --ref main -f tag=v1.0.6.2-android
+on:
+  push:
+    tags:
+      - 'v*-android'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的 tag，形如 v1.0.6.2-android（回补/重发 ipa 用）'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ios-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    name: build unsigned iOS IPA
+    uses: ./.github/workflows/_ios-ipa.yml
+    with:
+      # tag → project.yml 版本校验在 _ios-ipa.yml 里做，版本对不上直接不构建。
+      expect_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    secrets: inherit
+
+  attach:
+    name: attach IPA to the same Release
+    needs: ios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      IOS_VERSION: ${{ needs.ios.outputs.version }}
+      IOS_BUILD: ${{ needs.ios.outputs.build }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-unsigned
+          path: dist/ios
+      - name: Verify IPA identity, version and payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, plistlib, re, zipfile
+
+          tag = os.environ['TAG'].strip()
+          assert re.fullmatch(r'v[0-9][0-9A-Za-z._-]{0,60}', tag), f'tag 形状不对: {tag}'
+          assert tag.endswith('-android'), f'本 workflow 只处理 *-android tag: {tag}'
+          version = tag[1:-len('-android')]
+          m = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?', version)
+          assert m, f'版本号形状不对: {version}'
+          major, minor, patch, suffix = m.group(1), m.group(2), m.group(3), m.group(4)
+          # 本仓 versionCode 规则：上游 code = A*100+B*10+C，再 ×10 + 第四位后缀。
+          expect_build = str((int(major) * 100 + int(minor) * 10 + int(patch)) * 10 + int(suffix or 0))
+          assert os.environ['IOS_VERSION'] == version, f"构建版本 {os.environ['IOS_VERSION']} != tag 版本 {version}"
+          assert os.environ['IOS_BUILD'] == expect_build, f"构建号 {os.environ['IOS_BUILD']} != 规则值 {expect_build}"
+
+          files = list(pathlib.Path('dist/ios').glob('*.ipa'))
+          assert len(files) == 1, f'期望一个 ipa，实际 {files}'
+          ipa = files[0]
+          with zipfile.ZipFile(ipa) as archive:
+              assert archive.testzip() is None, 'ipa 损坏'
+              app_dirs = sorted({n.split('/')[1] for n in archive.namelist()
+                                 if n.startswith('Payload/') and n.split('/')[1].endswith('.app')})
+              assert app_dirs == ['STV.app'], f'Payload 里的 .app 不对: {app_dirs}'
+              info = plistlib.loads(archive.read('Payload/STV.app/Info.plist'))
+              assert info['CFBundleIdentifier'] == 'app.iduanju', info['CFBundleIdentifier']
+              assert info['CFBundleName'] == 'i短剧', info['CFBundleName']
+              assert info.get('CFBundleDisplayName', info['CFBundleName']) == 'i短剧'
+              assert info['CFBundleShortVersionString'] == version, info['CFBundleShortVersionString']
+              assert info['CFBundleVersion'] == expect_build, info['CFBundleVersion']
+              assert 'iPhoneOS' in info['CFBundleSupportedPlatforms'], info['CFBundleSupportedPlatforms']
+              exe = info.get('CFBundleExecutable') or 'STV'
+              assert archive.getinfo(f'Payload/STV.app/{exe}').file_size > 0, '可执行文件是空的'
+              print(f"ipa 校验通过: {info['CFBundleIdentifier']} / {info['CFBundleName']} / {version} ({expect_build})")
+
+          dest = pathlib.Path('dist/ios') / f'iDuanJu-{version}-unsigned.ipa'
+          if ipa != dest:
+              ipa.rename(dest)
+          digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+          (dest.parent / 'SHA256SUMS-ios.txt').write_text(f'{digest}  {dest.name}\n')
+          print(f'{dest.name}: {dest.stat().st_size} bytes, sha256 {digest}')
+          with open(os.environ['GITHUB_ENV'], 'a') as out:
+              out.write(f'VER={version}\nIPA_SHA256={digest}\n')
+          PY
+      - name: Wait for the Android Release to exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 40); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG 已存在"
+              exit 0
+            fi
+            echo "release $TAG 还没出现（$i/40），30 秒后再看…"
+            sleep 30
+          done
+          echo "等了 20 分钟 Release $TAG 仍不存在——Android 发版大概率失败了。ipa 已经构好，在这里：" >&2
+          echo "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID (artifact ios-unsigned)" >&2
+          exit 1
+      - name: Upload IPA to the Release (never overwrite)
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json assets > release-before.json
+          if jq -e --arg n "iDuanJu-$VER-unsigned.ipa" '[.assets[].name] | index($n)' release-before.json > /dev/null; then
+            echo "Release 上已经有 iDuanJu-$VER-unsigned.ipa，跳过上传（不覆盖）"
+          else
+            gh release upload "$TAG" "dist/ios/iDuanJu-$VER-unsigned.ipa" "dist/ios/SHA256SUMS-ios.txt"
+          fi
+      - name: Verify the Release afterwards
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > release-after.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          r = json.load(open('release-after.json'))
+          tag, ver = os.environ['TAG'], os.environ['VER']
+          assert r['tagName'] == tag
+          assert r['isDraft'] is False, 'Release 变成 draft 了'
+          assert r['isPrerelease'] is False, 'Release 变成 prerelease 了'
+          assets = {a['name']: a for a in r['assets']}
+          apk = assets.get(f'iDuanJu-{ver}-android.apk')
+          assert apk, f'没找到 APK 资产，现有资产: {list(assets)}'
+          assert apk['size'] > 10 * 1024 * 1024, f"APK 大小不对: {apk['size']}"
+          assert (apk.get('digest') or '').startswith('sha256:'), 'APK 没有 sha256 digest'
+          ipa = assets.get(f'iDuanJu-{ver}-unsigned.ipa')
+          assert ipa, f'没找到 ipa 资产，现有资产: {list(assets)}'
+          local = pathlib.Path(f'dist/ios/iDuanJu-{ver}-unsigned.ipa')
+          assert ipa['size'] == local.stat().st_size, f"ipa 大小不符: {ipa['size']} != {local.stat().st_size}"
+          assert (ipa.get('digest') or '').startswith('sha256:' + os.environ['IPA_SHA256']), ipa.get('digest')
+          print(f'{tag}: {apk["name"]} {apk["size"]}B + {ipa["name"]} {ipa["size"]}B；非 draft、非 pre ✓')
+          PY
+      - name: Job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### iOS 未签名 ipa"
+            echo ""
+            echo "- tag: \`$TAG\`"
+            echo "- 版本: \`$IOS_VERSION\` (build \`$IOS_BUILD\`)"
+            echo "- 资产: \`iDuanJu-$VER-unsigned.ipa\` + \`SHA256SUMS-ios.txt\`"
+            echo "- 只上传到已存在的 Android Release，不新建、不改 draft/prerelease、不碰 APK"
+            echo ""
+            echo "ipa 未签名，需要自签（全能签 / Sideloadly / AltStore 等）。"
+          } >> "$GITHUB_STEP_SUMMARY"
