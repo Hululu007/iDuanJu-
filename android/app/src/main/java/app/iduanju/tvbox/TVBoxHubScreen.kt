@@ -239,7 +239,9 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
  *
  * Trace: `adb logcat -s tvbox-grid` (at most 12 lines per tab entry).
  */
-private inline fun tvboxGridTrace(msg: () -> String) = android.util.Log.i("tvbox-grid", msg())
+private inline fun tvboxGridTrace(msg: () -> String) {
+    if (app.iduanju.BuildConfig.DEBUG) android.util.Log.d("tvbox-grid", msg())
+}
 
 @Composable
 private fun PinGridToTop(grid: LazyGridState, tag: String) {
