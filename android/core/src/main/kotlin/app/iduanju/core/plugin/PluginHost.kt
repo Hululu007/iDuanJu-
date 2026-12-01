@@ -424,7 +424,13 @@ class PluginHost(
         val headers = LinkedHashMap<String, String>()
         headers["User-Agent"] = learnedUA ?: DEFAULT_UA
         headers["Accept-Language"] = "zh-CN,zh;q=0.9,en;q=0.7"
-        a.optJSONObject("headers")?.let { h -> for (k in h.keys()) headers[k] = secretsIn(h.get(k).toString()) }
+        // Case-insensitive replace: a plugin sending "user-agent" must not leave the host's "User-Agent"
+        // behind, otherwise OkHttp applies both and the plugin's value silently wins.
+        fun putHeader(key: String, value: String) {
+            headers.keys.filter { it.equals(key, true) }.forEach { headers.remove(it) }
+            headers[key] = value
+        }
+        a.optJSONObject("headers")?.let { h -> for (k in h.keys()) putHeader(k, secretsIn(h.get(k).toString())) }
         headers.keys.filter { it.lowercase() in FORBIDDEN_HEADERS }.forEach { headers.remove(it) }
         var body: ByteArray? = null; var ctype: String? = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value
         if (a.has("body") && !a.isNull("body")) {
@@ -447,7 +453,7 @@ class PluginHost(
         val respType = a.optString("responseType", "text")
         val cfMode = a.optString("cloudflare", "auto")
         val client = (if (direct) directHttp else baseHttp).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
-        var hops = 0; var m = method; var bd = body; var retriedCf = false
+        var hops = 0; var m = method; var bd = body; var cfRetries = 0
         if (extraCookies.isNotEmpty()) pendingExtraCookies.set(extraCookies)
         try {
         while (true) {
@@ -477,13 +483,17 @@ class PluginHost(
                 continue
             }
             val text = if (respType != "base64") decodeText(data, hdrs["content-type"]) else null
-            if (!retriedCf && cfMode != "off" && isCloudflareChallenge(status, hdrs, text)) {
+            if (cfRetries < MAX_CF_RETRIES && cfMode != "off" && isCloudflareChallenge(status, hdrs, text)) {
                 val handler = onVerifyRequired
                 if (manifest.cloudflare && handler != null) {
                     log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
                     if (handler(url.toString())) {
-                        retriedCf = true
-                        headers["User-Agent"] = learnedUA ?: DEFAULT_UA
+                        // api-verified clearance is bound to the UA (and IP) that solved it: the WebView's.
+                        // Force every case variant away so a plugin header cannot shadow it again.
+                        putHeader("User-Agent", learnedUA ?: DEFAULT_UA)
+                        cfRetries++
+                        Thread.sleep(600L * cfRetries)
+                        log("↻ ${url.host} 验证完成，第 $cfRetries 次重试（UA=${(learnedUA ?: DEFAULT_UA).take(48)}…）")
                         continue
                     }
                     throw PluginException("E_CF_REQUIRED", "已取消站点验证")
@@ -530,6 +540,8 @@ class PluginHost(
     companion object {
         const val DEFAULT_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
         const val MAX_REQUESTS_PER_CALL = 60
+        /** How many times one request may bounce off a freshly solved Cloudflare challenge before giving up. */
+        const val MAX_CF_RETRIES = 2
         const val PER_MINUTE = 120
         const val MAX_BODY = 20 * 1024 * 1024
         const val STORAGE_LIMIT = 1 shl 20
