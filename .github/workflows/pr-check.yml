@@ -1,0 +1,50 @@
+name: pr check (core tests + app compile)
+
+# 只读校验：跑 core 单元测试并把 app 模块编译一遍（不产 APK、不签名、不发 Release）。
+# 与 package.yml / release.yml 完全独立——那两个才是出包入口，且只有手动 dispatch 或推 tag 才会跑。
+#
+# 说明：main 上已有两个失败用例，与本 PR 无关（probe/main-tests 的 run 46576540771 可复现）：
+#   - PluginHostTest.manifestAndBundle                需要仓库外的 local-plugins/ 目录
+#   - PluginHostTest.loginUrlCookieShareAndSessionPersistence  cookieShare 白名单未生效（既有行为）
+# 所以「新增用例」和「编译」是硬门禁，全量测试只做参考输出。
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: core tests + compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Gate 1 — site verification regressions
+        working-directory: android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew :core:test --tests 'app.iduanju.core.plugin.SiteCFTest' --stacktrace
+
+      - name: Gate 2 — compile app module (no APK)
+        working-directory: android
+        shell: bash
+        run: ./gradlew :app:compileDebugKotlin --stacktrace
+
+      - name: Full core suite (informational — main has 2 known failures)
+        working-directory: android
+        shell: bash
+        continue-on-error: true
+        run: ./gradlew :core:test --continue --stacktrace

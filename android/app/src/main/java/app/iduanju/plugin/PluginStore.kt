@@ -184,8 +184,7 @@ class PluginStore(private val ctx: Context,
 
     fun importWebCookies(id: String, url: String, rawCookies: String, ua: String = "") {
         val v = runCatching { video(id) }.getOrNull() ?: return
-        v.inst.host.importCookies(url, rawCookies)
-        if (ua.isNotBlank()) v.inst.host.learnedUA = ua
+        v.inst.host.rememberVerified(url, rawCookies, ua)
         log(id, "已从登录/验证页同步 Cookie")
     }
 
@@ -213,10 +212,13 @@ class PluginStore(private val ctx: Context,
         val host = PluginHost(b.manifest, File(root, id), log = { log(id, it) }).apply {
             onVerifyRequired = { url ->
                 app.iduanju.ui.components.SiteVerifyHost.requestUserVerificationBlocking(b.manifest.name, url) { rawCookies, ua ->
-                    importCookies(url, rawCookies)
-                    if (ua.isNotBlank()) learnedUA = ua
+                    // Cookies + the UA that earned them, remembered per host and shared by every source.
+                    rememberVerified(url, rawCookies, ua)
                 }
             }
+            // Last rung: sites that keep challenging OkHttp even with a fresh clearance are fetched by the engine
+            // that passed the challenge (TLS/HTTP2 fingerprint is the browser's own).
+            browserFetch = { m, u, h, bd -> app.iduanju.plugin.BrowserFetch.fetch(m, u, h, bd) }
         }
         val v = PluginVideo(PluginInstance(b, host, ::QuickJSEngine))
         live[id] = v; v

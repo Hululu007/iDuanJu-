@@ -76,6 +76,13 @@ class PluginHost(
                 }
             }
             val extra = pendingExtraCookies.get()
+            // ── shared pool: one clearance for every source ────────────────────────────────────────────
+            CookiePool.instance?.let { pool ->
+                for (c in pool.loadForRequest(url)) {
+                    if (!seen.add(c.name)) continue
+                    matched.add(c)
+                }
+            }
             if (!extra.isNullOrEmpty()) {
                 for ((k, v) in extra.entries.sortedBy { it.key }) {
                     if (k in seen) continue
@@ -90,6 +97,7 @@ class PluginHost(
             matched
         }
         override fun saveFromResponse(url: HttpUrl, incoming: List<Cookie>) {
+            runCatching { CookiePool.instance?.saveFromResponse(url, incoming) }
             synchronized(this@PluginHost.cookies) {
                 val now = System.currentTimeMillis()
                 for (c in incoming) {
@@ -111,6 +119,14 @@ class PluginHost(
     @Volatile var learnedUA: String? = null
     /** Optional interactive user-verification hook (opens visible WebView so the user can complete verification). */
     @Volatile var onVerifyRequired: ((String) -> Boolean)? = null
+    /**
+     * Optional browser-engine channel, used when a site keeps challenging OkHttp even with a fresh clearance
+     * (Cloudflare ties clearance lookups to the TLS/HTTP-2 fingerprint, which OkHttp cannot imitate):
+     * (method, url, headers, body) → (status, lower-case headers, body bytes), or null when unavailable.
+     */
+    @Volatile var browserFetch: ((String, String, Map<String, String>, ByteArray?) -> Triple<Int, Map<String, String>, ByteArray>?)? = null
+    /** Diagnostic/test hook: the exact headers about to go on the wire (after identity + plugin headers). */
+    @Volatile var onRequest: ((HttpUrl, Map<String, String>) -> Unit)? = null
     /** Test hook: request → (status, headers, body). */
     @Volatile var fixture: ((String, String) -> Triple<Int, Map<String, String>, ByteArray>?)? = null
 
@@ -254,6 +270,27 @@ class PluginHost(
         }
         if (parsed.isNotEmpty()) jar.saveFromResponse(url, parsed)
     }
+
+    /**
+     * The verify sheet passed: sync the cookies it earned and remember the UA that earned them for **this host**.
+     * The UA is host-scoped and process-wide ([SiteSessions]) so that a second source on the same site — and the
+     * next cold start — keeps sending the one UA the clearance is bound to instead of falling back to [DEFAULT_UA].
+     */
+    fun rememberVerified(urlStr: String, rawCookieHeader: String, ua: String) {
+        importCookies(urlStr, rawCookieHeader)
+        val host = urlStr.toHttpUrlOrNull()?.host ?: return
+        val learned = ua.ifBlank { runCatching { androidFreeDefaultUA() }.getOrDefault("") }
+        if (learned.isNotBlank()) {
+            learnedUA = learned
+            SiteSessions.put(host, learned)
+            // Deliberately NOT resetting the prompt gate: a verify that did not get us past the wall must not
+            // re-arm the sheet, otherwise the loop comes straight back. It is reset when a real answer arrives.
+            log("✓ 已记录 $host 的验证身份（UA=${learned.take(48)}…）")
+        }
+    }
+
+    /** UA to report to the sheet when it could not read one; the platform value keeps the two sides in step. */
+    private fun androidFreeDefaultUA(): String = learnedUA ?: DEFAULT_UA
 
     fun beginCall() { requestsThisCall = 0 }
     fun endCall() { synchronized(html) { html.clear(); nextNode = 1 } }
@@ -422,7 +459,12 @@ class PluginHost(
         var url = check(secretsIn(a.optString("url")))
         val method = a.optString("method", "GET").uppercase()
         val headers = LinkedHashMap<String, String>()
-        headers["User-Agent"] = learnedUA ?: DEFAULT_UA
+        // A site we already passed verification for owns its identity: the clearance is bound to the exact UA that
+        // solved it (plus the client hints that go with that UA), so a plugin's own `User-Agent` header must not
+        // shadow it — missav/jable hardcode an iPhone Safari UA on every request, which threw the WebView's
+        // Android clearance away and made the sheet pop again on each call.
+        val ident = SiteSessions.identityFor(url.host)
+        headers["User-Agent"] = ident?.ua ?: learnedUA ?: DEFAULT_UA
         headers["Accept-Language"] = "zh-CN,zh;q=0.9,en;q=0.7"
         // Case-insensitive replace: a plugin sending "user-agent" must not leave the host's "User-Agent"
         // behind, otherwise OkHttp applies both and the plugin's value silently wins.
@@ -432,6 +474,15 @@ class PluginHost(
         }
         a.optJSONObject("headers")?.let { h -> for (k in h.keys()) putHeader(k, secretsIn(h.get(k).toString())) }
         headers.keys.filter { it.lowercase() in FORBIDDEN_HEADERS }.forEach { headers.remove(it) }
+        // Host identity wins over whatever the plugin asked for, then we look like the browser that solved it.
+        if (ident != null) {
+            putHeader("User-Agent", ident.ua)
+            for ((k, v) in ClientHints.headers(ident.ua, ident.platformVersion, ident.model)) putHeader(k, v)
+            if (headers.keys.none { it.equals("accept", true) }) putHeader("Accept", DEFAULT_ACCEPT)
+            putHeader("Sec-Fetch-Site", "same-origin")
+            putHeader("Sec-Fetch-Mode", "cors")
+            putHeader("Sec-Fetch-Dest", "empty")
+        }
         var body: ByteArray? = null; var ctype: String? = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value
         if (a.has("body") && !a.isNull("body")) {
             val b = a.get("body")
@@ -454,12 +505,21 @@ class PluginHost(
         val cfMode = a.optString("cloudflare", "auto")
         val client = (if (direct) directHttp else baseHttp).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
         var hops = 0; var m = method; var bd = body; var cfRetries = 0
+        // Set when a verified site still challenges OkHttp: the request has to come from the browser engine.
+        var forceBrowser = false
         if (extraCookies.isNotEmpty()) pendingExtraCookies.set(extraCookies)
         try {
         while (true) {
             rateLimit()
             val start = System.currentTimeMillis()
-            val (status, hdrs, data) = fixture?.invoke(m, url.toString()) ?: run {
+            val viaBrowser = forceBrowser || SiteSessions.identityFor(url.host)?.browserOnly == true
+            onRequest?.invoke(url, headers.toMap())
+            val browserHit = if (viaBrowser && browserFetch != null) {
+                runCatching { browserFetch!!.invoke(m, url.toString(), headers.toMap(), bd) }
+                    .getOrElse { e -> log("✕ 浏览器内核取数失败 ${url.host}：${e.message}"); null }
+            } else null
+            if (browserHit != null) log("⇄ ${m} ${url.host}${url.encodedPath} · 经浏览器内核")
+            val (status, hdrs, data) = browserHit ?: fixture?.invoke(m, url.toString()) ?: run {
                 val rb = Request.Builder().url(url)
                 headers.forEach { (k, v) -> rb.header(k, v) }
                 if (bd != null || m == "POST" || m == "PUT" || m == "PATCH") rb.method(m, (bd ?: ByteArray(0)).toRequestBody(ctype?.toMediaTypeOrNull())) else rb.method(m, null)
@@ -483,21 +543,43 @@ class PluginHost(
                 continue
             }
             val text = if (respType != "base64") decodeText(data, hdrs["content-type"]) else null
-            if (cfRetries < MAX_CF_RETRIES && cfMode != "off" && isCloudflareChallenge(status, hdrs, text)) {
-                val handler = onVerifyRequired
-                if (manifest.cloudflare && handler != null) {
-                    log("⚠ ${url.host} 触发站点验证，等待用户完成验证")
-                    if (handler(url.toString())) {
-                        // api-verified clearance is bound to the UA (and IP) that solved it: the WebView's.
-                        // Force every case variant away so a plugin header cannot shadow it again.
-                        putHeader("User-Agent", learnedUA ?: DEFAULT_UA)
-                        cfRetries++
-                        Thread.sleep(600L * cfRetries)
-                        log("↻ ${url.host} 验证完成，第 $cfRetries 次重试（UA=${(learnedUA ?: DEFAULT_UA).take(48)}…）")
-                        continue
-                    }
-                    throw PluginException("E_CF_REQUIRED", "已取消站点验证")
+            if (cfMode != "off" && isCloudflareChallenge(status, hdrs, text)) {
+                val host = url.host
+                val verified = SiteSessions.identityFor(host)
+                val why = "HTTP $status" + (hdrs["cf-mitigated"]?.let { " · cf-mitigated=$it" } ?: "")
+                if (cfRetries >= MAX_CF_RETRIES) {
+                    // Never bounce the sheet again: a wall we cannot pass becomes a plain, explained error.
+                    throw PluginException("E_CF_REQUIRED", "$host 的人机验证没有通过（$why），可换其他源")
                 }
+                if (verified == null) {
+                    val handler = onVerifyRequired
+                    if (!manifest.cloudflare || handler == null) throw PluginException("E_CF_REQUIRED", "$host 需要人机验证（$why）")
+                    if (!VerifyPromptGate.enter(host)) {
+                        throw PluginException("E_CF_REQUIRED", "$host 刚验证过仍被拦截（$why），请稍后重试或换其他源")
+                    }
+                    log("⚠ $host 触发站点验证（$why），等待用户完成验证")
+                    if (!handler(url.toString())) throw PluginException("E_CF_REQUIRED", "已取消站点验证")
+                    val now = SiteSessions.identityFor(host)
+                    val ua = now?.ua ?: learnedUA ?: DEFAULT_UA
+                    // api-verified clearance is bound to the UA (and IP) that solved it: the WebView's.
+                    // Force every case variant away so a plugin header cannot shadow it again.
+                    putHeader("User-Agent", ua)
+                    for ((k, v) in ClientHints.headers(ua, now?.platformVersion.orEmpty(), now?.model.orEmpty())) putHeader(k, v)
+                    cfRetries++
+                    Thread.sleep(600L * cfRetries)
+                    log("↻ $host 验证完成，第 $cfRetries 次重试（UA=${ua.take(48)}…）")
+                    continue
+                }
+                // Verified, yet still challenged: Cloudflare will not honour the clearance for OkHttp's TLS/HTTP2
+                // fingerprint. Move this host to the browser engine and retry there instead of asking again.
+                if (!forceBrowser && browserFetch != null) {
+                    log("⇄ $host 已验证仍被拦截（$why），改用浏览器内核取数")
+                    forceBrowser = true
+                    SiteSessions.markBrowserOnly(host)
+                    cfRetries++
+                    continue
+                }
+                throw PluginException("E_CF_REQUIRED", "$host 已验证但仍被拦截（$why）：该站点只认浏览器内核")
             }
             val o = JSONObject().put("status", status).put("url", url.toString()).put("headers", JSONObject(hdrs))
             o.put("body", when {
@@ -512,15 +594,8 @@ class PluginHost(
         }
     }
 
-    private fun isCloudflareChallenge(status: Int, hdrs: Map<String, String>, text: String?): Boolean {
-        if (hdrs["cf-mitigated"]?.contains("challenge", ignoreCase = true) == true) return true
-        if (status != 403 && status != 503) return false
-        val body = text ?: return false
-        return body.contains("Just a moment", ignoreCase = true) ||
-            body.contains("cf-browser-verification", ignoreCase = true) ||
-            body.contains("cdn-cgi/challenge-platform", ignoreCase = true) ||
-            body.contains("Enable JavaScript and cookies to continue", ignoreCase = true)
-    }
+    private fun isCloudflareChallenge(status: Int, hdrs: Map<String, String>, text: String?): Boolean =
+        isChallengeResponse(status, { hdrs[it] }, text)
 
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20").replace("%7E", "~")
 
@@ -539,6 +614,7 @@ class PluginHost(
 
     companion object {
         const val DEFAULT_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+        const val DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
         const val MAX_REQUESTS_PER_CALL = 60
         /** How many times one request may bounce off a freshly solved Cloudflare challenge before giving up. */
         const val MAX_CF_RETRIES = 2

@@ -314,7 +314,14 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 else -> HGStreamKind.mp4Clear
             }
             val h = PluginOut.headers(st.opt("headers")).toMutableMap()
-            if (h.keys.none { it.equals("user-agent", true) }) h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
+            // A verified host keeps the UA its clearance was issued for, even when the plugin ships its own.
+            val streamIdent = runCatching { java.net.URI(u).host }.getOrNull()?.let { SiteSessions.identityFor(it) }
+            if (streamIdent != null) {
+                h.keys.filter { it.equals("user-agent", true) }.forEach { h.remove(it) }
+                h["User-Agent"] = streamIdent.ua
+            } else if (h.keys.none { it.equals("user-agent", true) }) {
+                h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
+            }
             HGStream("p$i", PluginOut.s(st.opt("name"), 40).ifEmpty { host }, u, key = key, kind = kind, headers = h, hlsManifest = inlineManifest)
         }
         val first = streams.firstOrNull() ?: throw ProviderException.upstream("插件没有返回可播放的公网 HTTPS 地址")
