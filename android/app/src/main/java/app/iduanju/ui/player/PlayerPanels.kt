@@ -204,11 +204,26 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
     val cells = remember(eps, group, reversed) { ranges.getOrNull(group)?.toList().orEmpty().let { if (reversed) it.reversed() else it } }
     AnimatedContent(cells, Modifier.weight(1f, fill = false), label = "eps", transitionSpec = { fadeIn(DS.select()) togetherWith fadeOut(DS.select()) }) { list ->
         val grid = rememberLazyGridState(initialFirstVisibleItemIndex = list.indexOf(current).coerceAtLeast(0))
-        LazyVerticalGrid(if (textual) GridCells.Adaptive(96.dp) else GridCells.Adaptive(52.dp), Modifier.fillMaxWidth().padding(top = 12.dp), state = grid,
+        // Episode titles from file-name sources (玩偶「[15.21GB] 【极限2026】…」) need wider cells than 96 dp.
+        val veryLong = EpisodeNames.veryLongTitles(eps)
+        val long = EpisodeNames.longTitles(eps)
+        val cellWidth = when {
+            !textual -> 52.dp
+            veryLong -> 220.dp
+            long -> 140.dp
+            else -> 96.dp
+        }
+        val cellLines = when {
+            !textual -> 1
+            veryLong -> 4
+            long -> 3
+            else -> 2
+        }
+        LazyVerticalGrid(GridCells.Adaptive(cellWidth), Modifier.fillMaxWidth().padding(top = 12.dp), state = grid,
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(list, key = { it }) { i ->
                 val ep = eps.getOrNull(i) ?: return@items
-                EpisodeCell(EpisodeNames.cell(ep, textual), i == current, Modifier.fillMaxWidth(), textual, IdjDarkColors, label = EpisodeNames.full(ep)) { onPick(i) }
+                EpisodeCell(EpisodeNames.cell(ep, textual), i == current, Modifier.fillMaxWidth(), textual, IdjDarkColors, label = EpisodeNames.full(ep), maxLines = cellLines) { onPick(i) }
             }
         }
     }

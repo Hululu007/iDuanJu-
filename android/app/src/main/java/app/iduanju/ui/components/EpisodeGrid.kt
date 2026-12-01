@@ -32,6 +32,12 @@ object EpisodeNames {
 
     fun cell(ep: HGEpisode, textual: Boolean): String = if (textual) ep.title.trim().ifEmpty { "第 ${ep.ep} 集" } else "${ep.ep}"
 
+    /** Titles long enough that a 3-column, 2-line cell cuts them off — those lists widen their cells. */
+    fun longTitles(episodes: List<HGEpisode>): Boolean = episodes.any { it.title.trim().length > 9 }
+
+    /** Source titles that carry a file name (「[15.21GB] 【极限2026】…」): one cell per row, four lines. */
+    fun veryLongTitles(episodes: List<HGEpisode>): Boolean = episodes.any { it.title.trim().length > 22 }
+
     /** "第 3 集", or the source's own title when it is not just a number. */
     fun full(ep: HGEpisode): String {
         val t = ep.title.trim()
@@ -44,7 +50,7 @@ object EpisodeNames {
  * that already sit on a glass panel.
  */
 @Composable
-fun EpisodeCell(text: String, current: Boolean, modifier: Modifier = Modifier, textual: Boolean = false, colors: IdjColors = IdjThemeColors, label: String? = null, onClick: () -> Unit) {
+fun EpisodeCell(text: String, current: Boolean, modifier: Modifier = Modifier, textual: Boolean = false, colors: IdjColors = IdjThemeColors, label: String? = null, maxLines: Int = if (textual) 2 else 1, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     Box(
         modifier.heightIn(min = 44.dp).clip(shape)
@@ -57,7 +63,7 @@ fun EpisodeCell(text: String, current: Boolean, modifier: Modifier = Modifier, t
         Text(
             text, color = if (current) colors.accent else if (colors.dark) Color.White.copy(0.94f) else colors.text,
             fontSize = if (textual) 13.sp else 15.sp, lineHeight = if (textual) 17.sp else 20.sp, fontWeight = FontWeight.SemiBold,
-            maxLines = if (textual) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            maxLines = if (textual) maxLines else 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
             modifier = if (textual) Modifier.padding(horizontal = 8.dp, vertical = 6.dp) else Modifier,
         )
         if (current) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp).clip(CircleShape).background(colors.accent))
@@ -71,14 +77,14 @@ fun textColumns(numberColumns: Int): Int = when { numberColumns >= 10 -> 5; numb
 @Composable
 fun EpisodeRows(
     episodes: List<HGEpisode>, range: List<Int>, columns: Int, current: Int?, textual: Boolean, modifier: Modifier = Modifier, gap: Dp = 8.dp,
-    colors: IdjColors = IdjThemeColors, onPick: (Int) -> Unit,
+    colors: IdjColors = IdjThemeColors, maxLines: Int = if (textual) 2 else 1, onPick: (Int) -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
         range.chunked(columns).forEach { row ->
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 row.forEach { i ->
                     val ep = episodes[i]
-                    EpisodeCell(EpisodeNames.cell(ep, textual), i == current, Modifier.weight(1f).fillMaxHeight(), textual, colors, label = EpisodeNames.full(ep)) { onPick(i) }
+                    EpisodeCell(EpisodeNames.cell(ep, textual), i == current, Modifier.weight(1f).fillMaxHeight(), textual, colors, label = EpisodeNames.full(ep), maxLines = maxLines) { onPick(i) }
                 }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
