@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +79,7 @@ import app.iduanju.ui.components.pressClick
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val DockSpace = 112.dp
@@ -201,10 +203,14 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
             Spacer(Modifier.width(16.dp))
         }
     }
+    // Each tab keeps the items (in the pane) but never the scroll: a state of its own per entry, pinned to the top
+    // once the first row is laid out, so switching tabs cannot land half way down a category.
     if (pane.category.isEmpty()) {
         LaunchedEffect(pane) { pane.show(null) }
         val items = home?.items.orEmpty()
-        PosterGrid(pane.homeGrid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
+        val grid = remember { LazyGridState() }
+        PinGridToTop(grid, "推荐")
+        PosterGrid(grid, items, landscape = items.firstOrNull()?.landscape == true, open = open, header = {
             item(key = "continue", span = { GridItemSpan(maxLineSpan) }) { ContinueRow(onPlay) }
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 SectionHeader2("推荐", site.site.name, inset = 0.dp, modifier = Modifier.padding(top = 4.dp)) { if (pane.loading && items.isNotEmpty()) TvSpinner(16) else MoreLink("刷新", Icons.Rounded.Refresh) { pane.refresh() } }
@@ -213,16 +219,40 @@ private fun SiteContent(model: TVBoxHubModel, pane: SitePane, site: TVBoxSiteRef
     } else {
         val list = pane.list(pane.category, pane.picked(pane.category))
         LaunchedEffect(list) { pane.show(list) }
-        key(list) { PagedList(list) { open(it) } }
+        val grid = remember { LazyGridState() }
+        PinGridToTop(grid, site.site.name + "/" + pane.category)
+        key(list) { PagedList(list, open, grid) }
     }
     filterFor?.let { tid -> FilterSheet(pane, tid) { filterFor = null } }
 }
 
+/**
+ * Opens a grid at its top, after the layout can take the request. `requestScrollToItem` is only honoured by a
+ * measure that happens while the grid is attached, so resetting the pane's state on the chip click did nothing:
+ * the new tab's grid is measured a frame later and kept the offset of the tab before it. A fresh state alone is
+ * not enough either (the first entry still lands ~150 px down on the phone), so this holds the grid at the top
+ * for the first frames of a tab and logs what it saw (`adb logcat -s tvbox-grid`).
+ */
 @Composable
-private fun PagedList(list: VodListState, open: (VodItem) -> Unit) {
+private fun PinGridToTop(grid: LazyGridState, tag: String) {
+    LaunchedEffect(grid) {
+        snapshotFlow { grid.layoutInfo.totalItemsCount }.first { it > 0 }
+        repeat(4) { frame ->
+            if (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0) {
+                android.util.Log.i("tvbox-grid", "$tag frame$frame index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}")
+                grid.scrollToItem(0)
+            }
+            withFrameNanos { }
+        }
+        android.util.Log.i("tvbox-grid", "$tag settled index=${grid.firstVisibleItemIndex} offset=${grid.firstVisibleItemScrollOffset} items=${grid.layoutInfo.totalItemsCount}")
+    }
+}
+
+@Composable
+private fun PagedList(list: VodListState, open: (VodItem) -> Unit, grid: LazyGridState = list.grid) {
     LaunchedEffect(list) { list.ensure() }
-    LoadMore(list.grid, !list.loading && list.error == null) { list.load() }
-    PosterGrid(list.grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }) })
+    LoadMore(grid, !list.loading && list.error == null) { list.load() }
+    PosterGrid(grid, list.items, landscape = list.items.firstOrNull()?.landscape == true, open = open, footer = { ListStatus(list.loading, list.items.isEmpty(), list.error, "这里还没有内容", { if (list.items.isEmpty()) list.load(true) else list.load() }) })
 }
 
 @Composable
