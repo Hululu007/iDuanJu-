@@ -1,7 +1,7 @@
 package app.iduanju.tvbox.runtime
 
+import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.SharedPreferences
 import app.iduanju.core.tvbox.JarHost
 import app.iduanju.core.tvbox.NetRequest
@@ -40,7 +40,15 @@ import java.util.zip.ZipInputStream
 class SandboxedJarContext(
     base: Context,
     val sandboxRoot: File,
-) : ContextWrapper(base.applicationContext ?: base) {
+) : Application() {
+
+    init {
+        // A real Application instance (attached to the app's base context) so jars that do
+        // `(Application) context` or `getApplicationContext()` are satisfied, while the overrides
+        // below still confine every directory a jar can reach into the cage.
+        runCatching { attachBaseContext(base.applicationContext ?: base) }
+            .onFailure { android.util.Log.w("TVBoxJar", "sandbox attachBaseContext failed", it) }
+    }
 
     private fun mkdir(dir: File): File = dir.apply { if (!exists()) mkdirs() }
     private fun safeName(raw: String): String =
@@ -76,6 +84,14 @@ class SandboxedJarContext(
         FileOutputStream(getFileStreamPath(name), (mode and MODE_APPEND) != 0)
     override fun deleteFile(name: String): Boolean = getFileStreamPath(name).delete()
     override fun fileList(): Array<String> = filesDir.list() ?: emptyArray()
+
+    // Guarded jars (饭太硬) open a SQLite database during Init; without a database path inside the cage the
+    // parent directory does not exist yet and SQLiteDatabase.openDatabase() dies with SQLITE_CANTOPEN.
+    override fun getDatabasePath(name: String): File = File(mkdir(File(sandboxRoot, "databases")), safeName(name))
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: android.database.sqlite.SQLiteDatabase.CursorFactory?): android.database.sqlite.SQLiteDatabase =
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name), factory)
+    override fun databaseList(): Array<String> = File(sandboxRoot, "databases").list() ?: emptyArray()
+    override fun deleteDatabase(name: String): Boolean = android.database.sqlite.SQLiteDatabase.deleteDatabase(getDatabasePath(name))
 }
 
 /**
@@ -90,6 +106,9 @@ class JarRuntime(
     private val dir = File(ctx.filesDir, "tvbox/jar")
     private val sandboxRoot = File(ctx.filesDir, "tvbox/jar-sandbox")
     val sandboxContext: Context = SandboxedJarContext(ctx, sandboxRoot)
+    // com.github.catvod.Init is already pointed at this cage by TVBoxStore.init, so jars reading
+    // Init.context() get the same sandboxed (and Application-typed) context as Init.init does.
+
     private val loaded = ConcurrentHashMap<String, Loaded>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val stale = ConcurrentHashMap.newKeySet<String>()
@@ -137,9 +156,90 @@ class JarRuntime(
             if (old != null && old.file == file) return old
             val loader = JarLoader(file.path, sandboxContext.codeCacheDir.path, JarRuntime::class.java.classLoader!!)
             Thread.currentThread().contextClassLoader = loader
-            try { loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java).invoke(null, sandboxContext) } catch (_: ClassNotFoundException) {} catch (_: NoSuchMethodException) {} catch (e: Throwable) { android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e) }
+            initJar(file, ref, loader)
             val proxy = try { loader.loadClass("com.github.catvod.spider.Proxy").getMethod("proxy", Map::class.java) } catch (_: Throwable) { null }
             return Loaded(loader, file, proxy).also { loaded[ref.id] = it }
+        }
+    }
+
+    /**
+     * `Init.init(context)` of the jar, plus the JNI libraries guarded jars carry under `assets/`.
+     * Falls back to the real application context when a jar insists on `(Application) context`.
+     */
+    private fun initJar(jar: File, ref: SpiderRef, loader: ClassLoader) {
+        // Guarded jars unpack their own assets (ftyshinidie.guard + ftyguard_vN.so) once they get a working
+        // Context, so pre-loading the .so from here only makes JNI_OnLoad run in the wrong layout (JNI_ERR).
+        // Keep the helper for jars that expect the host to load their libs, but do not run it unconditionally.
+        if (PRELOAD_NATIVE_LIBS) preloadNativeLibraries(jar, ref)
+        // Some guarded jars derive the database path from the real data dir instead of getDatabasePath().
+        runCatching { File(ctx.applicationInfo.dataDir, "databases").mkdirs() }
+        // …and they open that database read-write (no CREATE flag), expecting the host (TVBox) to have made it.
+        runCatching {
+            val db = File(sandboxRoot, "databases/tv")
+            if (!db.isFile) {
+                db.parentFile?.mkdirs()
+                android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(db, null).close()
+            }
+        }
+        val init = try {
+            loader.loadClass("com.github.catvod.spider.Init").getMethod("init", Context::class.java)
+        } catch (_: Throwable) {
+            return
+        }
+        try {
+            init.invoke(null, sandboxContext)
+            return
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e)
+            if (e.targetException !is ClassCastException) return
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "jar init failed: ${SpiderErrors.text(e)}", e)
+            return
+        }
+        val real: Context = ctx.applicationContext ?: ctx
+        runCatching { init.invoke(null, real) }
+            .onFailure { android.util.Log.w(TAG, "jar init retry failed: ${SpiderErrors.text(it)}", it) }
+    }
+
+    /** Guarded jars (饭太硬 `csp_*Guard`) ship `ftyguard_v7/v8.so`; load this ABI's copy before the jar runs. */
+    private fun preloadNativeLibraries(jar: File, ref: SpiderRef) {
+        if (blockNativeSo()) return
+        val is64 = android.os.Process.is64Bit()
+        val dir = File(ctx.filesDir, "tvbox/jar-lib/" + ref.id.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        val loaded = ArrayList<File>()
+        runCatching {
+            java.util.zip.ZipFile(jar).use { zip ->
+                for (entry in zip.entries()) {
+                    val lower = entry.name.lowercase(Locale.ROOT)
+                    if (entry.isDirectory || !lower.endsWith(".so") || !abiMatches(lower, is64)) continue
+                    val out = File(dir, entry.name.substringAfterLast('/'))
+                    if (!out.isFile || out.length() != entry.size) {
+                        dir.mkdirs()
+                        zip.getInputStream(entry).use { input -> FileOutputStream(out).use { input.copyTo(it) } }
+                    }
+                    runCatching { if (!out.setReadOnly()) out.setWritable(false, false) }
+                    loaded += out
+                }
+            }
+        }.onFailure { android.util.Log.w(TAG, "jar native scan failed: ${SpiderErrors.text(it)}", it) }
+        for (lib in loaded.sortedBy { it.name }) {
+            runCatching { System.load(lib.absolutePath) }
+                .onSuccess { android.util.Log.i(TAG, "jar native loaded: ${lib.name}") }
+                .onFailure { android.util.Log.w(TAG, "jar native load failed: ${lib.name}: ${SpiderErrors.text(it)}", it) }
+        }
+    }
+
+    private fun abiMatches(lowerPath: String, is64: Boolean): Boolean = when {
+        lowerPath.contains("/arm64-v8a/") || lowerPath.contains("/arm64/") -> is64
+        lowerPath.contains("/armeabi-v7a/") || lowerPath.contains("/armeabi/") || lowerPath.contains("/armv7/") -> !is64
+        lowerPath.contains("/x86_64/") || lowerPath.contains("/x86/") -> false
+        else -> {
+            val name = lowerPath.substringAfterLast('/')
+            when {
+                Regex("(^|[^a-z0-9])v8([^0-9]|$)").containsMatchIn(name) -> is64
+                Regex("(^|[^a-z0-9])v7([^0-9]|$)").containsMatchIn(name) -> !is64
+                else -> true
+            }
         }
     }
 
@@ -324,6 +424,8 @@ class JarRuntime(
     companion object {
         private const val TAG = "TVBoxJar"
         private const val FRESH_MS = 12 * 3600_000L
+        /** Guarded jars load their own JNI libraries; flip this only for jars that expect the host to do it. */
+        private const val PRELOAD_NATIVE_LIBS = false
         private val MD5 = Regex("[0-9a-f]{32}")
 
         /** Scans a JAR/ZIP payload for bundled native `.so` libraries or ELF binaries. */
