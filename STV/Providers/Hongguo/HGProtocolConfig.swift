@@ -120,9 +120,12 @@ final class HGProtocol: @unchecked Sendable {
     private var lastAttempt = Date.distantPast
     private var inFlight = false
     private static let urls = [
+        // Own repo first (fork-side protocol fixes land here first), upstream mirrors as fallback.
+        "https://raw.githubusercontent.com/feyakit/iDuanJu/main/configs/hongguo-protocol.json",
+        "https://cdn.jsdelivr.net/gh/feyakit/iDuanJu@main/configs/hongguo-protocol.json",
+        "https://fastly.jsdelivr.net/gh/feyakit/iDuanJu@main/configs/hongguo-protocol.json",
         "https://raw.githubusercontent.com/my-name-is-alan/iDuanJu/main/configs/hongguo-protocol.json",
         "https://cdn.jsdelivr.net/gh/my-name-is-alan/iDuanJu@main/configs/hongguo-protocol.json",
-        "https://fastly.jsdelivr.net/gh/my-name-is-alan/iDuanJu@main/configs/hongguo-protocol.json",
     ]
 
     var current: HGProtocolConfig { lock.lock(); defer { lock.unlock() }; return _current }

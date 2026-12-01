@@ -2,13 +2,11 @@
 
 原生 Kotlin + Jetpack Compose，目标与 iOS 功能对齐。计划见 [PLAN_ZH.md](PLAN_ZH.md)，进度见 [PROGRESS.md](PROGRESS.md)。
 
-当前版本：**1.5.10-android (1510)**。
+当前版本：**1.0.5-android (105)**（`versionName` / `versionCode` 见 `android/app/build.gradle.kts`）。
 
-下载 [1.5.10 小说统一主题版](https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.5.10-novel-android)：包含小说改动及上一版红果修复；与 1.5.8 分发签名相同，可覆盖安装。下载 APK，SHA-256 见 Release 附件。
+下载：前往 [本仓 Releases](https://github.com/feyakit/iDuanJu/releases) 取对应 `*-android` 包，SHA-256 见 Release 说明。测试包（`test-*` tag）是预发布，`app.iduanju` 与上游包签名不同，不能互相覆盖安装。
 
-[直接下载 Android APK](https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.5.10-novel-android/iDuanJu-1.5.10-novel-android.apk)；iOS 用户请前往 [iOS 1.5 build 10 发布页](https://github.com/my-name-is-alan/iDuanJu/releases/tag/v1.5b10-novel)。旧版 Release 已清理，仅保留这两个新版。
-
-本轮修复番茄脚本兼容及 Android ICU 正则、JSON 桥接差异；番茄、书旗的榜单、搜索、目录、前三章正文及离线缓存已在 Android 模拟器实网验证。榜单、搜索、书源配置、缓存下载统一使用应用主题，书源配置与下载改为完整页面。详见 [本轮验收记录](../docs/novel-followup-20261117.md)。
+本仓在 v1.0.5 之上修了 Android 侧三处：TVBox 加固 JAR（饭太硬等 `csp_*Guard` 源）的沙箱 Context / SQLite / native 库加载；插件 Cloudflare 验证通过后被 UA 影子覆盖导致的重复验证循环；选集格子按集名长度自适应列数并支持长按查看完整名称。详见对应提交说明。
 
 小说支持 CSS/Jsoup、JSONPath、部分 XPath / JS、GET/POST、分页、分组发现、预取、离线下载与同书换源。已用用户提供的合集 1335 检查；不是全部书源都可用，详见 [验收记录](../docs/novel-followup-20261117.md)。完整 Java/WebView 兼容、EPUB 文件导入与朗读尚未完成。
 

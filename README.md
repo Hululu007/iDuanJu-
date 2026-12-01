@@ -44,7 +44,9 @@
 
 ## 下载
 
-请前往 [Releases 页面](https://github.com/my-name-is-alan/iDuanJu/releases) 下载对应平台的安装包（**在 Assets 中选择，不要下载 Source code**）：
+本仓 **feyakit/iDuanJu** 是 i短剧的派生仓（上游 [my-name-is-alan/iDuanJu](https://github.com/my-name-is-alan/iDuanJu)），在同一个 GPL-3.0 基础上继续修 Android 侧的 TVBox JAR 沙箱、插件 Cloudflare 验证与选集界面问题。
+
+请前往 **本仓的 [Releases 页面](https://github.com/feyakit/iDuanJu/releases)** 下载对应平台的安装包（**在 Assets 中选择，不要下载 Source code**）：
 
 - **iOS**：未签名 `.ipa`（最低 iOS 16，需巨魔 TrollStore 或自签工具侧载）。
 - **Android**：已签名 `.apk`（位于对应版本的 `*-android` Release，支持应用内检查更新与覆盖安装）。
@@ -53,9 +55,12 @@
 
 安装后请在「我的 → 插件 / TVBox 配置 / 小说 / Telegram 频道」中导入你自己的内容。**本仓库与 Releases 均不提供任何插件或源。**
 
+> 本仓与上游的 Android 包**签名不同**，不能互相覆盖安装；从一方换到另一方前，先在「我的 → 备份」导出 `.idjbackup`，卸载重装后再导入（卸载会清数据）。
+> 本仓若尚未发布对应平台的正版包，可回退到上游 Release 下载。
+
 ## 交流群
 
-使用问题、反馈与新版本通知：[Telegram 交流群](https://t.me/iduanjuapp)
+使用问题、反馈与新版本通知：[Telegram 交流群](https://t.me/iduanjuapp)（上游作者维护；本仓的改动在这里同步说明）
 
 ## 免责声明
 
