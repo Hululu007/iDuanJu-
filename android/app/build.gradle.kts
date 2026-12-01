@@ -23,8 +23,8 @@ android {
         // 版本规则见根目录 RELEASE.md：versionName 跟上游、自有修复加第四位纯数字后缀，
         // versionCode = 上游 versionCode * 10 + 后缀序（1.0.5 → 1050，1.0.5.1 → 1051，1.0.6.0 → 1060）。
         // 改版本号请用 scripts/android-version.sh，别手改：后缀写成 1.0.5-fix1 应用内升级会永远收不到。
-        versionCode = 1061
-        versionName = "1.0.6.1-android"
+        versionCode = 1062
+        versionName = "1.0.6.2-android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
         // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
