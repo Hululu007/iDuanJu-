@@ -14,6 +14,7 @@ final class NovelWebLoader: ObservableObject {
     @Published private(set) var revision = 0
     @Published private(set) var lastEvent = RevisionEvent()
     @Published private(set) var failed: [String: String] = [:]
+    private var failedAt: [String: Date] = [:]
     private var running: [String: Task<Void, Error>] = [:]
     private var prefetchDrivers: [String: Task<Void, Never>] = [:]
     private var speculative: [String: Set<String>] = [:]
@@ -39,12 +40,34 @@ final class NovelWebLoader: ObservableObject {
         lastEvent = RevisionEvent(seq: revision, bookID: bookID, chapter: chapter)
     }
 
-    func error(_ b: NovelBook, _ i: Int) -> String? { failed[key(b, i)] }
+    func error(_ b: NovelBook, _ i: Int) -> String? {
+        let k = key(b, i)
+        if let msg = failed[k], let ts = failedAt[k], Date().timeIntervalSince(ts) > 15,
+           (msg.contains("频繁") || msg.contains("最多") || msg.contains("RATE_LIMIT") || msg.contains("超时")) {
+            failed[k] = nil
+            failedAt[k] = nil
+            return nil
+        }
+        return failed[k]
+    }
     func isLoading(_ b: NovelBook, _ i: Int) -> Bool { running[key(b, i)] != nil }
+
+    func clearDownloadMessage(_ bookID: String) {
+        if downloadStates[bookID]?.active != true {
+            downloadStates[bookID] = nil
+        } else {
+            downloadStates[bookID]?.message = ""
+            downloadStates[bookID]?.failures = 0
+        }
+    }
 
     func ensure(_ b: NovelBook, _ i: Int) {
         guard b.isWeb, b.chapters.indices.contains(i), !store.isCached(b, i) else { return }
         let k = key(b, i)
+        if let ts = failedAt[k], Date().timeIntervalSince(ts) > 15 {
+            failed[k] = nil
+            failedAt[k] = nil
+        }
         guard running[k] == nil, failed[k] == nil else { return }
         readerRequests[b.id, default: [:]][k] = Task {
             defer { readerRequests[b.id]?[k] = nil }
@@ -72,6 +95,9 @@ final class NovelWebLoader: ObservableObject {
             }
         }
         if let task = running[k] { return try await wait(task) }
+        if let pluginID = PluginNovelSource.pluginID(from: b.sourceURL) {
+            return try await loadPluginChapter(b, i, pluginID: pluginID, key: k, wait)
+        }
         guard let source = LegadoSourceStore.shared.source(b.sourceURL ?? ""), let urls = b.chapterURLs, urls.indices.contains(i) else {
             failed[k] = "书源已删除，无法加载"
             bumpRevision(bookID: b.id, chapter: i)
@@ -90,9 +116,13 @@ final class NovelWebLoader: ObservableObject {
                 guard store.book(b.id) != nil else { throw CancellationError() }
                 try store.cache(b, i, full)
                 failed[k] = nil
+                failedAt[k] = nil
             } catch {
-                if error is CancellationError || Task.isCancelled { failed[k] = nil }
-                else { failed[k] = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
+                if error is CancellationError || Task.isCancelled { failed[k] = nil; failedAt[k] = nil }
+                else {
+                    failed[k] = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    failedAt[k] = Date()
+                }
                 throw error
             }
         }
@@ -208,9 +238,22 @@ final class NovelWebLoader: ObservableObject {
                 do {
                     try await load(book, i)
                     downloadStates[book.id]?.completed += 1
+                    downloadStates[book.id]?.message = ""
                 } catch {
+                    let desc = error.localizedDescription
+                    if (desc.contains("频繁") || desc.contains("最多") || desc.contains("RATE_LIMIT")), !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 1_800_000_000)
+                        failed[key(book, i)] = nil
+                        failedAt[key(book, i)] = nil
+                        if let _ = try? await load(book, i) {
+                            downloadStates[book.id]?.completed += 1
+                            downloadStates[book.id]?.message = ""
+                            i += 1
+                            continue
+                        }
+                    }
                     downloadStates[book.id]?.failures += 1
-                    downloadStates[book.id]?.message = error.localizedDescription
+                    downloadStates[book.id]?.message = desc
                     // A blocked/login-required source must not fan out across an entire book.
                     return
                 }
@@ -222,8 +265,47 @@ final class NovelWebLoader: ObservableObject {
 
     func stopDownload(_ book: NovelBook) { downloads[book.id]?.cancel() }
 
+    /// One chapter of a `type: "novel"` plugin book (SPEC_ZH §6.6), cached exactly like 书源 chapters.
+    private func loadPluginChapter(_ b: NovelBook, _ i: Int, pluginID: String, key k: String,
+                                   _ wait: (Task<Void, Error>) async throws -> Void) async throws {
+        guard let urls = b.chapterURLs, urls.indices.contains(i) else {
+            failed[k] = "目录缺失，请刷新目录"
+            bumpRevision(bookID: b.id, chapter: i)
+            throw LegadoError.empty("目录缺失，请刷新目录")
+        }
+        let title = b.chapters[i].title
+        let bookID = b.bookURL ?? ""
+        let chapterID = urls[i]
+        let task = Task<Void, Error> {
+            do {
+                let content = try await JSNovelProvider(pluginID: pluginID).content(bookID: bookID, chapterID: chapterID)
+                let full = PluginNovelText.body(content, fallbackTitle: title)
+                try Task.checkCancellation()
+                guard store.book(b.id) != nil else { throw CancellationError() }
+                try store.cache(b, i, full)
+                failed[k] = nil
+                failedAt[k] = nil
+            } catch {
+                if error is CancellationError || Task.isCancelled { failed[k] = nil; failedAt[k] = nil }
+                else {
+                    failed[k] = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    failedAt[k] = Date()
+                }
+                throw error
+            }
+        }
+        running[k] = task
+        defer { running[k] = nil; bumpRevision(bookID: b.id, chapter: i) }
+        try await wait(task)
+    }
+
     /// Re-reads the 目录 (new chapters of an ongoing book). Returns the new chapter count.
     func refreshToc(_ b: NovelBook) async throws -> Int {
+        if let pluginID = PluginNovelSource.pluginID(from: b.sourceURL) {
+            let list = try await JSNovelProvider(pluginID: pluginID).allChapters(bookID: b.bookURL ?? "")
+            if list.count >= b.chapters.count && !list.isEmpty { store.updatePluginToc(b, list) }
+            return list.count
+        }
         guard let source = LegadoSourceStore.shared.source(b.sourceURL ?? ""), let toc = b.tocURL else { return b.chapters.count }
         let book = ["name": b.title, "author": b.author ?? "", "bookUrl": b.bookURL ?? "", "tocUrl": toc]
         let list = try await LegadoClient.run { try LegadoClient.toc(source, tocURL: toc, book: book) }
