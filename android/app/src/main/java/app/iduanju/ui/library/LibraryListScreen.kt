@@ -62,6 +62,8 @@ fun LibraryListScreen(
     var editing by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<String>() }
     val grid = rememberLazyGridState()
+    // 云端历史只有 id：进「观看历史」时对缺剧名/封面的条目补一次详情（不会把 id 当标题显示）。
+    LaunchedEffect(kind) { if (kind == "history") app.iduanju.plugin.HistoryMetaRepair.request() }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottom = navBottom + if (fav && editing) 92.dp else 24.dp
 
@@ -289,7 +291,7 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (St
                 AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(p.title, color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.displayTitle, color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val s = p.seconds.toInt()
                 Text("${p.resumeLabel} · ${s / 60}:${"%02d".format(s % 60)}", color = c.secondary, fontSize = 12.sp)
                 GlassProgressBar({ p.fraction }, height = 4.dp)

@@ -257,7 +257,7 @@ private struct HistoryRow: View {
             HStack(spacing: 12) {
                 CoverView(url: p.series.cover, corner: 10, maxPixelSize: CoverPixels.thumb).frame(width: 64, height: 86).zoomSource(p.series.id, ns)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(p.series.title).dsFont(16, .semibold).foregroundStyle(STVTheme.text).lineLimit(1)
+                    Text(p.displayTitle).dsFont(16, .semibold).foregroundStyle(STVTheme.text).lineLimit(1)
                     Text(p.series.source.isLongVideo ? Fmt.resume(p) : "看到第\(p.episodeNumber)集 · \(Fmt.duration(Int(p.seconds)))")
                         .dsFont(13, relativeTo: .footnote).foregroundStyle(STVTheme.secondary)
                     DSProgressBar(value: p.fraction).padding(.top, 4)
