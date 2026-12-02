@@ -756,7 +756,10 @@ fun NovelScreen(onBack: () -> Unit, embedded: Boolean = false, onFullScreenChang
         Modifier
             .fillMaxSize()
             .then(if (embedded && shelf && !searching) Modifier else Modifier.dsAmbient(cool = !shelf || searching))
-            .then(if (!embedded && shelf && !searching) Modifier.statusBarsPadding() else Modifier)
+            // 书架页必须自己留出状态栏安全区：「小说」根 tab（RootScreen → embedded=true）外层没有任何 inset 消费，
+            // 少这一层时「最近在读」卡片顶边会直接压到状态栏时间/图标下。首页 pager 里 HomeScreen 已做过
+            // statusBarsPadding，Compose 会把已消费的 inset 传下来，这里自动得 0，不会重复留白。
+            .then(if (shelf && !searching) Modifier.statusBarsPadding() else Modifier)
     ) {
         val list = if (searching) searchList else rankList
         val pinned by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 } }
