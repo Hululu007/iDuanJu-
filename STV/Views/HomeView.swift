@@ -3297,7 +3297,7 @@ struct HomeContinueRow: View {
                                     .contextMenu { Button("删除观看记录", systemImage: "trash", role: .destructive) { LibraryStore.shared.removeProgress(p.series) } }
                                 NavigationLink(value: Route.play(p.series, p.episodeIndex)) { playButton }
                                     .buttonStyle(PressScale()).padding(.trailing, 12)
-                                    .accessibilityLabel("继续播放 \(p.series.title)")
+                                    .accessibilityLabel("继续播放 \(p.displayTitle)")
                             }
                         }
                     }
@@ -3366,11 +3366,11 @@ struct HomeContinueRow: View {
                 .buttonStyle(PressScale(scale: 0.92))
                 .padding(.trailing, 10)
                 .padding(.bottom, 11)
-                .accessibilityLabel("继续播放 \(p.series.title)")
+                .accessibilityLabel("继续播放 \(p.displayTitle)")
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(p.series.title)
+                Text(p.displayTitle)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(STVTheme.text)
                     .lineLimit(1)
@@ -3386,7 +3386,7 @@ struct HomeContinueRow: View {
         HStack(spacing: 12) {
             CoverView(url: p.series.cover, corner: 10, maxPixelSize: CoverPixels.thumb).frame(width: 52, height: 52 * 4 / 3).zoomSource(p.series.id, ns)
             VStack(alignment: .leading, spacing: 0) {
-                Text(p.series.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1)
+                Text(p.displayTitle).font(.system(size: 15, weight: .semibold)).foregroundStyle(STVTheme.text).lineLimit(1)
                 Text(line(p)).font(.system(size: 12)).foregroundStyle(STVTheme.secondary).lineLimit(1).padding(.top, 2)
                 DSProgressBar(value: p.fraction).padding(.top, 9)
             }

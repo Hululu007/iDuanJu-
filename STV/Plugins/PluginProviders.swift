@@ -822,12 +822,26 @@ final class PluginAccountManager: ObservableObject {
                 let o = try await PluginRuntime.call(pluginID, "accountHistory", ["page": 1], timeout: 20, countWatchdog: false) as? [String: Any] ?? [:]
                 let rawItems = (o["items"] as? [[String: Any]]) ?? []
                 var cloudProgress: [WatchProgress] = []
+                var metaLookups = 0
                 for it in rawItems.prefix(200) {
                     let sid = PluginOut.s(it["seriesId"] ?? it["id"], max: 120)
-                    let title = PluginOut.s(it["title"], max: 200)
+                    // 云端历史常常只给系列 id：纯数字 id 绝不能当标题（否则历史里显示 19 位数字）。
+                    var title = WatchHistoryText.cleanTitle(PluginOut.s(it["title"], max: 200), seriesId: sid)
                     guard !sid.isEmpty, !ContentFilter.isBlocked([title]) else { continue }
                     let rawCover = PluginOut.url(it["cover"])
-                    let cover = rawCover.isEmpty ? "" : PluginMedia.ref(plugin: pluginID, url: rawCover)
+                    var cover = rawCover.isEmpty ? "" : PluginMedia.ref(plugin: pluginID, url: rawCover)
+                    // 只有 id 的条目：按 id 补一次详情，把剧名/封面带回历史（每次同步最多 8 条）。
+                    if title.isEmpty || cover.isEmpty, metaLookups < 8 {
+                        metaLookups += 1
+                        if let raw = try? await PluginRuntime.call(pluginID, "detail", ["id": sid], timeout: 20, countWatchdog: false),
+                           let d = raw as? [String: Any] {
+                            if title.isEmpty { title = WatchHistoryText.cleanTitle(PluginOut.s(d["title"], max: 200), seriesId: sid) }
+                            if cover.isEmpty {
+                                let dc = PluginOut.url(d["cover"])
+                                if !dc.isEmpty { cover = PluginMedia.ref(plugin: pluginID, url: dc) }
+                            }
+                        }
+                    }
                     let ep = max(1, (it["episodeNumber"] as? NSNumber)?.intValue ?? 1)
                     let epCount = (it["episodeCount"] as? NSNumber)?.intValue ?? 0
                     let posMs = (it["positionMs"] as? NSNumber)?.doubleValue ?? 0
@@ -835,7 +849,7 @@ final class PluginAccountManager: ObservableObject {
                     let updMs = (it["updatedAtMs"] as? NSNumber)?.doubleValue ?? 0
                     let updatedAt = updMs > 1_000_000_000_000 ? Date(timeIntervalSince1970: updMs / 1000.0)
                         : (updMs > 1_000_000_000 ? Date(timeIntervalSince1970: updMs) : Date())
-                    let series = HGSeries(source: src, seriesId: sid, title: title.isEmpty ? sid : title, cover: cover, episodeCount: epCount)
+                    let series = HGSeries(source: src, seriesId: sid, title: title, cover: cover, episodeCount: epCount)
                     cloudProgress.append(WatchProgress(series: series, episodeIndex: max(0, ep - 1), episodeNumber: ep,
                                                        seconds: max(0, posMs / 1000.0), duration: max(0, durMs / 1000.0), updatedAt: updatedAt))
                 }

@@ -21,6 +21,16 @@ data class WatchProgress(
 ) {
     val fraction: Float get() = if (duration > 0) (seconds / duration).toFloat().coerceIn(0f, 1f) else 0f
     val isLive: Boolean get() = seriesId.startsWith("tvl:")
+
+    /** True when we know a real title (cloud history often only carries a snowflake id). */
+    val hasTitle: Boolean get() = app.iduanju.core.history.WatchHistoryText.cleanTitle(title, seriesId).isNotEmpty()
+
+    /** What the UI should print: never a bare id, a placeholder instead. */
+    val displayTitle: String get() = app.iduanju.core.history.WatchHistoryText.displayTitle(title, seriesId)
+
+    /** Missing title or cover → worth one best-effort detail lookup. */
+    val needsMeta: Boolean get() = !hasTitle || cover.isBlank()
+
     val resumeLabel: String get() = when {
         isLive && episodeTitle.isNotEmpty() -> "直播 · $episodeTitle"
         isLive -> "直播"
@@ -340,6 +350,39 @@ class LibraryStore(ctx: Context) {
         save()
     }
 
+    /**
+     * Fills in title/cover learned from a detail lookup for entries written from cloud history that only
+     * carried a snowflake id. Never writes an id back as a title, and never clears a good value.
+     */
+    fun patchMeta(seriesId: String, title: String, cover: String) {
+        val nsid = normalizePortableSid(seriesId)
+        val i = history.indexOfFirst { it.seriesId == nsid || it.seriesId == seriesId }
+        if (i < 0) return
+        val p = history[i]
+        val t = app.iduanju.core.history.WatchHistoryText.cleanTitle(title, p.seriesId).ifEmpty { p.title }
+        val c = cover.trim().ifEmpty { p.cover }
+        if (t == p.title && c == p.cover) return
+        val fixed = p.copy(title = t, cover = c)
+        history[i] = fixed
+        updatePeek(fixed.seriesId, fixed.title, fixed.cover)
+        save()
+    }
+
+    /** History entries still missing a real title or a cover (candidates for a one-shot detail lookup). */
+    fun historyNeedingMeta(limit: Int): List<WatchProgress> =
+        history.filter { it.needsMeta && !it.isLive }.sortedByDescending { it.updatedAt }.take(limit)
+
+    /** Drops ids that older builds stored as titles (they are not titles); UI already hides them. */
+    fun scrubIdTitles(): Int {
+        var n = 0
+        for (i in history.indices) {
+            val p = history[i]
+            if (p.title.isNotEmpty() && !p.hasTitle) { history[i] = p.copy(title = ""); n++ }
+        }
+        if (n > 0) save()
+        return n
+    }
+
     fun isFavorite(sid: String) = favorites.containsKey(normalizePortableSid(sid)) || favorites.containsKey(sid)
 
     fun toggleFavorite(sid: String, title: String, cover: String) {
@@ -634,7 +677,17 @@ class LibraryStore(ctx: Context) {
                 val nk = normalizePortableSid(p.seriesId)
                 val norm = if (nk == p.seriesId) p else p.copy(seriesId = nk)
                 val prev = bySid[nk]
-                if (prev == null || norm.updatedAt >= prev.updatedAt) bySid[nk] = norm
+                if (prev == null || norm.updatedAt >= prev.updatedAt) {
+                    // 云端历史常常只带 id：不能让它把本地已经拿到的剧名/封面抹成数字。
+                    val withMeta = if (prev == null) norm else {
+                        val (t, c) = app.iduanju.core.history.WatchHistoryText.mergeMeta(
+                            localTitle = prev.title, localCover = prev.cover,
+                            incomingTitle = norm.title, incomingCover = norm.cover, seriesId = nk,
+                        )
+                        if (t == norm.title && c == norm.cover) norm else norm.copy(title = t, cover = c)
+                    }
+                    bySid[nk] = withMeta
+                }
             }
 
             val alive = ArrayList<WatchProgress>()

@@ -463,6 +463,8 @@ class HongguoWebAccount(ctx: Context) {
             withContext(Dispatchers.Main + NonCancellable) {
                 app.iduanju.IdjApp.instance.library.mergeCloudWatchHistory(parsed)
             }
+            // 网页接口只回 book_id + 进度：缺的剧名/封面靠详情补齐（不会拿 id 当标题展示）。
+            app.iduanju.plugin.HistoryMetaRepair.request()
         }
     }
 
@@ -479,14 +481,20 @@ class HongguoWebAccount(ctx: Context) {
         val out = ArrayList<WatchProgress>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val sid = listOf("seriesId", "series_id", "book_id", "bookId").firstNotNullOfOrNull { o.optString(it).trim().takeIf { v -> v.isNotEmpty() } } ?: continue
-            if (!sid.all { it.isDigit() }) continue
-            val title = listOf("seriesTitle", "series_name", "book_name", "title").firstNotNullOfOrNull { o.optString(it).trim().takeIf { v -> v.isNotEmpty() } }.orEmpty()
-            val cover = listOf("seriesCover", "series_cover", "thumb_url", "cover").firstNotNullOfOrNull { o.optString(it).trim().takeIf { v -> v.isNotEmpty() } }.orEmpty()
-            val ep = listOf("episode", "vid_index", "episode_number", "ep").firstNotNullOfOrNull { o.optString(it).toIntOrNull() }?.coerceAtLeast(1) ?: 1
-            val posRaw = listOf("positionMs", "current_play_position", "play_position", "progress_ms").firstNotNullOfOrNull { o.optString(it).toDoubleOrNull() } ?: 0.0
-            val durRaw = listOf("durationMs", "duration_ms", "duration").firstNotNullOfOrNull { o.optString(it).toDoubleOrNull() } ?: 0.0
-            val updRaw = listOf("updatedAtMs", "read_timestamp_ms", "update_time_ms", "read_time").firstNotNullOfOrNull { o.optString(it).toLongOrNull() } ?: 0L
+            // 同一份数据在不同接口里可能把剧目信息包在 video_data / video / book / series 里
+            val objs = listOfNotNull(o, o.optJSONObject("video_data"), o.optJSONObject("video"), o.optJSONObject("book"), o.optJSONObject("series"))
+            fun field(vararg keys: String): String = keys.firstNotNullOfOrNull { k ->
+                objs.firstNotNullOfOrNull { x -> x.optString(k).trim().takeIf { v -> v.isNotEmpty() } }
+            } ?: ""
+            val sid = field("seriesId", "series_id", "book_id", "bookId")
+            if (sid.isEmpty() || !sid.all { it.isDigit() }) continue
+            // 只给 id 时留空，交给 HistoryMetaRepair 按 id 补详情；绝不把 id 当标题
+            val title = app.iduanju.core.history.WatchHistoryText.cleanTitle(field("seriesTitle", "series_title", "series_name", "book_name", "title"), sid)
+            val cover = field("seriesCover", "series_cover", "series_cover_url", "thumb_url", "cover")
+            val ep = field("episode", "vid_index", "episode_number", "ep").toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val posRaw = field("positionMs", "current_play_position", "play_position", "progress_ms").toDoubleOrNull() ?: 0.0
+            val durRaw = field("durationMs", "duration_ms", "duration").toDoubleOrNull() ?: 0.0
+            val updRaw = field("updatedAtMs", "read_timestamp_ms", "update_time_ms", "read_time").toLongOrNull() ?: 0L
             val sec = if (posRaw > 1000.0) posRaw / 1000.0 else posRaw
             val dur = if (durRaw > 1000.0) durRaw / 1000.0 else durRaw
             val updatedAt = when {

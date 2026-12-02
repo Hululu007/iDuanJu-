@@ -1,6 +1,40 @@
 import Foundation
 import Combine
 
+/// 观看历史标题净化：红果云端历史常只带 19 位雪花 id（无书名/剧名）。
+/// 纯数字 id 永远不能当标题展示，拿不到名字时给占位文案；规则与 Android `WatchHistoryText` 一致。
+enum WatchHistoryText {
+    static let placeholder = "未知剧集"
+
+    static func isBareId(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count >= 6 && t.allSatisfy { $0.isNumber }
+    }
+
+    static func cleanTitle(_ s: String, seriesId: String = "") -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty || isBareId(t) { return "" }
+        if !seriesId.isEmpty && t == seriesId { return "" }
+        return t
+    }
+
+    static func displayTitle(_ s: String, seriesId: String = "") -> String {
+        let c = cleanTitle(s, seriesId: seriesId)
+        return c.isEmpty ? placeholder : c
+    }
+
+    /// 合并云端条目时保住本地已知的剧名/封面（远端只有 id 时不要抹掉）。
+    static func mergeMeta(local: HGSeries, incoming: HGSeries) -> HGSeries {
+        var out = incoming
+        let localTitle = cleanTitle(local.title, seriesId: local.seriesId)
+        if cleanTitle(incoming.title, seriesId: incoming.seriesId).isEmpty, !localTitle.isEmpty {
+            out.title = localTitle
+        }
+        if out.cover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.cover = local.cover }
+        return out
+    }
+}
+
 struct WatchProgress: Codable, Hashable, Identifiable {
     var series: HGSeries
     var episodeIndex: Int
@@ -12,6 +46,8 @@ struct WatchProgress: Codable, Hashable, Identifiable {
     var fraction: Double { duration > 0 ? min(1, seconds / duration) : 0 }
     /// "看到第3集" for dramas, "看到 41:12" for single long videos.
     var resumeLabel: String { series.source.isLongVideo ? "看到 " + Fmt.clock(Int(seconds)) : "看到第\(episodeNumber)集" }
+    /// 展示用标题：拿不到真名给占位，绝不显示 id。
+    var displayTitle: String { WatchHistoryText.displayTitle(series.title, seriesId: series.seriesId) }
 }
 
 /// LWW tombstone metadata so deleted or cleared search history never resurrects on WebDAV / backup sync.
@@ -525,7 +561,12 @@ final class LibraryStore: ObservableObject {
         for item in incomingItems.values {
             let ck = portableSid(for: item.series)
             if let prev = combinedByCanonical[ck] {
-                if item.updatedAt >= prev.updatedAt { combinedByCanonical[ck] = item }
+                if item.updatedAt >= prev.updatedAt {
+                    // 云端条目只有 id 时，别把本地已知的剧名/封面抹掉。
+                    var merged = item
+                    merged.series = WatchHistoryText.mergeMeta(local: prev.series, incoming: item.series)
+                    combinedByCanonical[ck] = merged
+                }
             } else {
                 combinedByCanonical[ck] = item
             }

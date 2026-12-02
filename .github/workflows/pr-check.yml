@@ -31,12 +31,12 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Gate 1 — site verification regressions
+      - name: Gate 1 — site verification regressions + watch-history titles
         working-directory: android
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :core:test --tests 'app.iduanju.core.plugin.SiteCFTest' --stacktrace
+          ./gradlew :core:test --tests 'app.iduanju.core.plugin.SiteCFTest' --tests 'app.iduanju.core.history.WatchHistoryTextTest' --stacktrace
 
       - name: Gate 2 — compile app module (no APK)
         working-directory: android

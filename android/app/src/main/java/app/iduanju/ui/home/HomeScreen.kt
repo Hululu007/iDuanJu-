@@ -2698,6 +2698,8 @@ fun PosterCard(s: HGSeries, onOpen: (String) -> Unit) = HomePosterCard(s, onOpen
 internal fun ContinueRow(list: List<WatchProgress>, onOpen: (String) -> Unit, onPlay: ((WatchProgress) -> Unit)? = null) {
     val go = app.iduanju.ui.LocalNavigate.current
     val metrics = LocalLayoutMetrics.current
+    // 云端历史只带 id 的条目：进首页时顺手补一次详情（拿不到就显示占位，不会显示数字 id）。
+    LaunchedEffect(list.size) { if (list.any { it.needsMeta }) app.iduanju.plugin.HistoryMetaRepair.request() }
     val play: (WatchProgress) -> Unit = onPlay ?: { p -> go(Routes.resume(p)) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader2("继续观看", inset = metrics.pagePadding) { MoreLink { go("library/history") } }
@@ -2733,7 +2735,7 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Brush.linearGradient(listOf(Color(0xFF232836), Color(0xFF141720))))
-                .pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
+                .pressLongClick(0.98f, label = p.displayTitle, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
         ) {
             if (p.cover.isNotBlank()) {
                 AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
@@ -2752,7 +2754,7 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
             Box(
                 Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 11.dp).size(36.dp)
                     .glassSurface(CircleShape, dark = true, shadowRadius = 6.dp, fallbackAlpha = 0.65f, activeOverlay = Color.White.copy(0.10f))
-                    .pressClick(label = "继续播放 ${p.title}") { onPlay(p) },
+                    .pressClick(label = "继续播放 ${p.displayTitle}") { onPlay(p) },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp).offset(x = 1.dp), tint = Color.White)
@@ -2765,7 +2767,7 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(p.title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(p.displayTitle, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(remember(p.resumeLabel) { DS.spaced(p.resumeLabel) }, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -2776,18 +2778,18 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
     val c = IdjThemeColors
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
-        Row(Modifier.fillMaxWidth().pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) }
+        Row(Modifier.fillMaxWidth().pressLongClick(0.98f, label = p.displayTitle, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) }
             .dsCard(18.dp).padding(start = 10.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(52.dp, 69.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
                 AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             Column(Modifier.weight(1f)) {
-                Text(p.title, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.displayTitle, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(remember(p.resumeLabel) { DS.spaced(p.resumeLabel) }, color = c.secondary, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
                 DSProgressBar(p.fraction, Modifier.padding(top = 9.dp))
             }
-            Box(Modifier.size(44.dp).pressClick(label = "继续播放 ${p.title}") { onPlay(p) }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(44.dp).pressClick(label = "继续播放 ${p.displayTitle}") { onPlay(p) }, contentAlignment = Alignment.Center) {
                 Box(Modifier.size(38.dp).clip(CircleShape).background(c.text), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp).offset(x = 1.dp), tint = c.bg)
                 }

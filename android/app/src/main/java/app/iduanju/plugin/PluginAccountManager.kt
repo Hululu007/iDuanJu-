@@ -261,7 +261,8 @@ class PluginAccountManager(ctx: Context) {
                     }
                     val list = PluginOut.objs(o.opt("items"), 200).mapNotNull { it ->
                         val rawSid = PluginOut.s(it.opt("seriesId") ?: it.opt("id"), 120)
-                        val title = PluginOut.s(it.opt("title"), 200)
+                        // 云端历史常常只给 book_id：纯数字 id 绝不能当标题写进历史（否则列表显示 19 位数字）。
+                        val title = app.iduanju.core.history.WatchHistoryText.cleanTitle(PluginOut.s(it.opt("title"), 200), rawSid)
                         if (rawSid.isEmpty() || ContentFilter.isBlocked(listOf(title))) return@mapNotNull null
                         val ep = maxOf(1, it.optInt("episodeNumber", 1))
                         val posMs = it.optDouble("positionMs", 0.0).coerceAtLeast(0.0)
@@ -274,7 +275,7 @@ class PluginAccountManager(ctx: Context) {
                         }
                         WatchProgress(
                             seriesId = PluginVideo.sid(pluginId, rawSid),
-                            title = title.ifEmpty { rawSid },
+                            title = title,
                             cover = PluginOut.url(it.opt("cover")),
                             episodeIndex = maxOf(0, ep - 1),
                             episodeNumber = ep,
@@ -286,6 +287,8 @@ class PluginAccountManager(ctx: Context) {
                     if (list.isNotEmpty()) {
                         withContext(Dispatchers.Main) { ia.library.mergeCloudWatchHistory(list) }
                         syncedHist = list.size
+                        // 云端只给了 id：补一次详情，把剧名/封面写回历史。
+                        HistoryMetaRepair.request()
                     }
                 } catch (e: Exception) {
                     firstErr = (e as? PluginException)?.friendly ?: e.message
