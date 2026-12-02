@@ -51,6 +51,8 @@ struct NovelHomeView: View {
     private enum ShelfFilter: String, CaseIterable { case all = "全部", reading = "在读", local = "本地" }
 
     @State private var filter: ShelfFilter = .all
+    /// 插件书架分组（`groupName`）；nil = 全部。
+    @State private var shelfGroup: String? = nil
     @State private var importing = false
     @State private var busy = false
     @State private var errors: [String] = []
@@ -64,15 +66,20 @@ struct NovelHomeView: View {
     @State private var managing = false
     @State private var exploring = false
     @State private var importSheet = false
+    @ObservedObject private var pluginStore = PluginStore.shared
 
     @Environment(\.layoutMetrics) private var layout
     private var cols: [GridItem] { layout.posterGridItems(spacing: 12, alignment: .top) }
 
     private func filtered(_ shelf: [NovelBook]) -> [NovelBook] {
-        switch filter {
-        case .all: shelf
-        case .reading: shelf.filter { store.fraction($0) != nil }
-        case .local: shelf.filter { !$0.isWeb }
+        let validGroup = shelfGroup.flatMap { g in store.shelfGroups.contains { $0.name == g } ? g : nil }
+        let grouped = validGroup.map { g in
+            shelf.filter { (($0.pluginGroup?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "书架") == g }
+        } ?? shelf
+        return switch filter {
+        case .all: grouped
+        case .reading: grouped.filter { store.fraction($0) != nil }
+        case .local: grouped.filter { !$0.isWeb }
         }
     }
 
@@ -86,8 +93,9 @@ struct NovelHomeView: View {
                 }
                 quickStrip.padding(.top, 18)
                 shelfHeader.padding(.top, 18)
+                if store.shelfGroups.count > 1 && !editingShelf { shelfGroupBar.padding(.top, 10) }
                 if shelf.isEmpty {
-                    DSEmptyState("书架是空的", systemImage: "books.vertical", message: "「导入」本地 TXT / EPUB，或导入「阅读」书源后「搜书」。", actionTitle: "导入") { importSheet = true }
+                    DSEmptyState("书架是空的", systemImage: "books.vertical", message: "「导入」本地 TXT / EPUB，或通过插件/书源在「搜书」「排行榜」找书。", actionTitle: "导入") { importSheet = true }
                 } else if books.isEmpty {
                     DSEmptyState(filter == .local ? "暂无本地书籍" : "暂无阅读记录", systemImage: "books.vertical",
                                  message: filter == .local ? "点击上方「导入」选择本地 TXT / EPUB 文件。" : "打开书架里的任意书籍开始阅读，进度会自动同步到这里。")
@@ -137,8 +145,17 @@ struct NovelHomeView: View {
         .fullScreenCover(item: $reading) { b in NovelReaderView(book: store.book(b.id) ?? b) }
         .fullScreenCover(item: $detailBook) { book in
             if let source = book.sourceURL, let url = book.bookURL {
-                NavigationStack {
-                    NovelWebDetailView(items: [LegadoSearchItem(name: book.title, author: book.author ?? "", kind: "", intro: "", cover: book.coverURL ?? "", latest: "", bookURL: url, sourceURL: source, sourceName: LegadoSourceStore.shared.source(source)?.bookSourceName ?? "当前书源")])
+                if let pluginID = PluginNovelSource.pluginID(from: source) {
+                    NavigationStack {
+                        PluginNovelDetailView(
+                            pluginID: pluginID,
+                            item: PluginNovelItem(id: url, title: book.title, author: book.author ?? "", cover: book.coverURL ?? "")
+                        )
+                    }
+                } else {
+                    NavigationStack {
+                        NovelWebDetailView(items: [LegadoSearchItem(name: book.title, author: book.author ?? "", kind: "", intro: "", cover: book.coverURL ?? "", latest: "", bookURL: url, sourceURL: source, sourceName: LegadoSourceStore.shared.source(source)?.bookSourceName ?? "当前书源")])
+                    }
                 }
             }
         }
@@ -288,6 +305,34 @@ struct NovelHomeView: View {
         }
         .buttonStyle(PressScale(scale: 0.95))
         .accessibilityIdentifier(id)
+    }
+
+    /// 插件书架分组：「全部」+ 各分组（「书架」为未分组本地/书源书，其余为插件 `groupName`）。
+    private var shelfGroupBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    DS.tick()
+                    withAnimation(DS.select) { shelfGroup = nil }
+                } label: { Text("全部") }
+                    .buttonStyle(ToneChipStyle(on: shelfGroup == nil, small: true))
+                    .accessibilityIdentifier("novel.group.all")
+                ForEach(store.shelfGroups, id: \.name) { group in
+                    let on = shelfGroup == group.name
+                    Button {
+                        DS.tick()
+                        withAnimation(DS.select) {
+                            shelfGroup = on ? nil : group.name
+                        }
+                    } label: { Text("\(group.name) \(group.books.count)") }
+                        .buttonStyle(ToneChipStyle(on: on, small: true))
+                        .accessibilityIdentifier("novel.group.\(group.name)")
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .compatScrollBounceBasedOnSize(axes: .horizontal)
+        .mask(FadeMask())
     }
 
     private var shelfHeader: some View {
