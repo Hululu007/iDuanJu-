@@ -71,7 +71,12 @@ private fun withPluginNovelSources(parsed: List<NovelSource>): List<NovelSource>
 
 /** Imported sources and reading progress are private to this installation. */
 @Composable
-fun NovelScreen(onBack: () -> Unit, embedded: Boolean = false, onFullScreenChange: (Boolean) -> Unit = {}) {
+fun NovelScreen(
+    onBack: () -> Unit,
+    embedded: Boolean = false,
+    onFullScreenChange: (Boolean) -> Unit = {},
+    isRootTab: Boolean = false,
+) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("novel", 0) }
     // Small collections are parsed in place; a big one (megabytes of JSON) off the main thread, see [awaitSources].
@@ -756,9 +761,11 @@ fun NovelScreen(onBack: () -> Unit, embedded: Boolean = false, onFullScreenChang
         Modifier
             .fillMaxSize()
             .then(if (embedded && shelf && !searching) Modifier else Modifier.dsAmbient(cool = !shelf || searching))
-            // 书架页必须自己留出状态栏安全区：「小说」根 tab（RootScreen → embedded=true）外层没有任何 inset 消费，
-            // 少这一层时「最近在读」卡片顶边会直接压到状态栏时间/图标下。首页 pager 里 HomeScreen 已做过
+            // 书架页必须自己留出状态栏安全区：「小说」根 tab（RootScreen → embedded=true, isRootTab=true）外层没有任何
+            // inset 消费，少这一层时「最近在读」卡片顶边会直接压到状态栏时间/图标下。首页 pager 里 HomeScreen 已做过
             // statusBarsPadding，Compose 会把已消费的 inset 传下来，这里自动得 0，不会重复留白。
+            // 上游 1.0.11 写成 (!embedded || isRootTab)：只在根 tab 一条路上补。我们保留无条件版本 —— 有效结果相同
+            // （父级消费过 inset 时算出来是 0），但当某个新宿主忘了消费 inset 时不会静默回归。isRootTab 参数保留以备上游后续使用。
             .then(if (shelf && !searching) Modifier.statusBarsPadding() else Modifier)
     ) {
         val list = if (searching) searchList else rankList
