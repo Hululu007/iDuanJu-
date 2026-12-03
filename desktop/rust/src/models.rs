@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.8";
+pub const APP_VERSION: &str = "1.0.10";
 pub const PLUGIN_COMPAT_VERSION: &str = "1.6.50";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -186,6 +186,8 @@ pub struct CategoryDef {
     pub is_rank: bool,
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default)]
+    pub is_home: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -357,6 +359,29 @@ pub struct ComicChapter {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct DetailBlock {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxied_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub headers: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaDetail {
     pub id: String,
     pub plugin_id: String,
@@ -391,6 +416,10 @@ pub struct MediaDetail {
     pub lines: Vec<PlayLine>,
     #[serde(default)]
     pub chapters: Vec<ComicChapter>,
+    #[serde(default)]
+    pub blocks: Vec<DetailBlock>,
+    #[serde(default)]
+    pub nested_items: Vec<MediaItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1008,6 +1037,8 @@ pub struct AppSettings {
     pub danmaku_font_size: f64,
     #[serde(default = "default_playback_speed")]
     pub default_playback_speed: f64,
+    #[serde(default = "default_video_volume")]
+    pub video_volume: f64,
     #[serde(default = "default_true")]
     pub auto_next_episode: bool,
     #[serde(default = "default_prebuffer_episodes")]
@@ -1056,6 +1087,9 @@ fn default_dm_font_size() -> f64 {
 fn default_playback_speed() -> f64 {
     1.0
 }
+fn default_video_volume() -> f64 {
+    1.0
+}
 fn default_prebuffer_episodes() -> u32 {
     2
 }
@@ -1087,6 +1121,7 @@ impl Default for AppSettings {
             danmaku_top_ratio: default_dm_area(),
             danmaku_font_size: default_dm_font_size(),
             default_playback_speed: default_playback_speed(),
+            video_volume: default_video_volume(),
             auto_next_episode: true,
             prebuffer_episodes: default_prebuffer_episodes(),
             font_preset: default_font_preset(),
