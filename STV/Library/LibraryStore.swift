@@ -548,12 +548,33 @@ final class LibraryStore: ObservableObject {
             if v > (deleted[nk] ?? 0) { deleted[nk] = v }
         }
 
-        // Combine local + incoming by canonical sid, keeping newest updatedAt.
+        // Combine local + incoming by canonical sid, keeping newest updatedAt while preserving rich
+        // local title/cover metadata whenever a cloud/backup entry only carries an ID fallback or blank cover.
+        func mergeProgressMetadata(_ winner: WatchProgress, fallback other: WatchProgress) -> WatchProgress {
+            var out = winner
+            let winTitle = out.series.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let othTitle = other.series.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 严格判定：空白、纯数字雪花 id、等于 seriesId 都算「没有标题」（我们这条比上游宽）。
+            let winIsPlaceholder = WatchHistoryText.cleanTitle(winTitle, seriesId: out.series.seriesId).isEmpty
+            let othIsPlaceholder = WatchHistoryText.cleanTitle(othTitle, seriesId: other.series.seriesId).isEmpty
+            if winIsPlaceholder && !othIsPlaceholder { out.series.title = other.series.title }
+            if out.series.cover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !other.series.cover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out.series.cover = other.series.cover
+            }
+            if out.series.episodeCount == 0 && other.series.episodeCount > 0 {
+                out.series.episodeCount = other.series.episodeCount
+            }
+            return out
+        }
+
         var combinedByCanonical: [String: WatchProgress] = [:]
         for item in localItems.values {
             let ck = portableSid(for: item.series)
             if let prev = combinedByCanonical[ck] {
-                if item.updatedAt > prev.updatedAt { combinedByCanonical[ck] = item }
+                combinedByCanonical[ck] = item.updatedAt > prev.updatedAt
+                    ? mergeProgressMetadata(item, fallback: prev)
+                    : mergeProgressMetadata(prev, fallback: item)
             } else {
                 combinedByCanonical[ck] = item
             }
@@ -561,12 +582,11 @@ final class LibraryStore: ObservableObject {
         for item in incomingItems.values {
             let ck = portableSid(for: item.series)
             if let prev = combinedByCanonical[ck] {
-                if item.updatedAt >= prev.updatedAt {
-                    // 云端条目只有 id 时，别把本地已知的剧名/封面抹掉。
-                    var merged = item
-                    merged.series = WatchHistoryText.mergeMeta(local: prev.series, incoming: item.series)
-                    combinedByCanonical[ck] = merged
-                }
+                // 上游的三方合并把元数据合并放进 mergeProgressMetadata（两个分支都补），用它；
+                // 占位标题判定在里面换成 WatchHistoryText.cleanTitle（纯数字雪花 id 永不算标题）。
+                combinedByCanonical[ck] = item.updatedAt >= prev.updatedAt
+                    ? mergeProgressMetadata(item, fallback: prev)
+                    : mergeProgressMetadata(prev, fallback: item)
             } else {
                 combinedByCanonical[ck] = item
             }
