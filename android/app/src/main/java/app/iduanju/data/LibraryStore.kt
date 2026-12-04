@@ -666,27 +666,43 @@ class LibraryStore(ctx: Context) {
                 if (v > (deleted[nk] ?: 0L)) deleted[nk] = v
             }
 
+            fun isPlaceholderTitle(title: String, sid: String): Boolean {
+                val t = title.trim()
+                if (t.isEmpty()) return true
+                // 我们这条更严：纯数字（≥6 位）一律是 id，永远不算标题（红果云端历史只回 book_id）。
+                if (app.iduanju.core.history.WatchHistoryText.isBareId(t)) return true
+                if (t == sid) return true
+                val rawId = app.iduanju.core.plugin.PluginVideo.parseSid(sid)?.second
+                return rawId != null && t == rawId
+            }
+
+            fun mergeMetadata(winner: WatchProgress, fallback: WatchProgress): WatchProgress {
+                val keepTitle = if (isPlaceholderTitle(winner.title, winner.seriesId) && !isPlaceholderTitle(fallback.title, fallback.seriesId)) fallback.title else winner.title
+                val keepCover = if (winner.cover.isBlank() && fallback.cover.isNotBlank()) fallback.cover else winner.cover
+                return if (keepTitle == winner.title && keepCover == winner.cover) winner else winner.copy(title = keepTitle, cover = keepCover)
+            }
+
             val bySid = LinkedHashMap<String, WatchProgress>()
             for (p in localItems) {
                 val nk = normalizePortableSid(p.seriesId)
                 val norm = if (nk == p.seriesId) p else p.copy(seriesId = nk)
                 val prev = bySid[nk]
-                if (prev == null || norm.updatedAt > prev.updatedAt) bySid[nk] = norm
+                bySid[nk] = when {
+                    prev == null -> norm
+                    norm.updatedAt > prev.updatedAt -> mergeMetadata(norm, prev)
+                    else -> mergeMetadata(prev, norm)
+                }
             }
             for (p in incomingItems) {
                 val nk = normalizePortableSid(p.seriesId)
                 val norm = if (nk == p.seriesId) p else p.copy(seriesId = nk)
                 val prev = bySid[nk]
-                if (prev == null || norm.updatedAt >= prev.updatedAt) {
-                    // 云端历史常常只带 id：不能让它把本地已经拿到的剧名/封面抹成数字。
-                    val withMeta = if (prev == null) norm else {
-                        val (t, c) = app.iduanju.core.history.WatchHistoryText.mergeMeta(
-                            localTitle = prev.title, localCover = prev.cover,
-                            incomingTitle = norm.title, incomingCover = norm.cover, seriesId = nk,
-                        )
-                        if (t == norm.title && c == norm.cover) norm else norm.copy(title = t, cover = c)
-                    }
-                    bySid[nk] = withMeta
+                // 上游的三方合并把元数据合并放进 mergeMetadata（两个分支都补），我们用它的结构，
+                // 但占位标题判定换成我们更严的规则（纯数字雪花 id 永不算标题）——见 isPlaceholderTitle。
+                bySid[nk] = when {
+                    prev == null -> norm
+                    norm.updatedAt >= prev.updatedAt -> mergeMetadata(norm, prev)
+                    else -> mergeMetadata(prev, norm)
                 }
             }
 
