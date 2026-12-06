@@ -267,7 +267,7 @@ struct ContinueRow: View {
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     .zoomSource(p.series.id, ns)
-                                Text(p.series.title).font(.caption.weight(.medium)).foregroundStyle(STVTheme.text).lineLimit(1).frame(width: 112, alignment: .leading)
+                                Text(p.displayTitle).font(.caption.weight(.medium)).foregroundStyle(STVTheme.text).lineLimit(1).frame(width: 112, alignment: .leading)
                             }
                             .contentShape(Rectangle())
                         }

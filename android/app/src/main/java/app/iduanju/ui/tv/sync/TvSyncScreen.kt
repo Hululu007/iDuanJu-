@@ -169,7 +169,7 @@ private fun PulledSection(pulled: List<app.iduanju.data.WatchProgress>) {
         Text("最近一次从云端合并", color = IdjThemeColors.secondary, fontSize = TvDimens.textMeta, fontWeight = FontWeight.SemiBold)
         TvListGroup {
             pulled.take(PULLED_LIMIT).forEach { p ->
-                TvListRow(key = "sync:pulled:${p.seriesId}", title = "《${p.title}》", subtitle = "看到第 ${p.episodeNumber} 集 · ${formatSeconds(p.seconds)}", icon = TvIcon.CloudDownload,
+                TvListRow(key = "sync:pulled:${p.seriesId}", title = "《${p.displayTitle}》", subtitle = "看到第 ${p.episodeNumber} 集 · ${formatSeconds(p.seconds)}", icon = TvIcon.CloudDownload,
                     onClick = { navigate(app.iduanju.ui.Routes.resume(p)) }, trailing = { Text("接着看", color = IdjThemeColors.accent, fontSize = TvDimens.textMeta, modifier = Modifier.padding(end = TvDimens.spaceXs)); TvIconView(TvIcon.Play, tint = IdjThemeColors.accent) })
             }
         }

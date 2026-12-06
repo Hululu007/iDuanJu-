@@ -128,7 +128,7 @@ fun TvContinueCard(progress: WatchProgress, key: String, onClick: () -> Unit, mo
         AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.25f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.88f))))
         Column(Modifier.align(Alignment.BottomStart).fillMaxSize().padding(horizontal = TvDimens.spaceLg, vertical = TvDimens.spaceMd), verticalArrangement = Arrangement.Bottom) {
-            TvEllipsis(progress.title, color = Color.White, fontSize = TvDimens.textBody, fontWeight = FontWeight.Bold)
+            TvEllipsis(progress.displayTitle, color = Color.White, fontSize = TvDimens.textBody, fontWeight = FontWeight.Bold)
             TvEllipsis("看到第${progress.episodeNumber}集 · ${app.iduanju.ui.tv.formatSeconds(progress.seconds)}", color = Color.White.copy(alpha = 0.8f), fontSize = TvDimens.textSmall, modifier = Modifier.padding(top = 2.dp))
             TvProgressBar(ratio, Modifier.padding(top = 3.dp))
         }
