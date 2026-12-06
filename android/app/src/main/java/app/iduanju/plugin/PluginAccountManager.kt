@@ -295,9 +295,10 @@ class PluginAccountManager(ctx: Context) {
                         )
                     }
                     if (list.isNotEmpty()) {
-                        withContext(Dispatchers.Main) { ia.library.mergeCloudWatchHistory(list) }
-                        syncedHist = list.size
-                        // 云端只给了 id：补一次详情，把剧名/封面写回历史。
+                        syncedHist = withContext(Dispatchers.Main) {
+                            ia.library.mergeCloudWatchHistory(list, restoreCleared = force)
+                        }
+                        // 云端只给了 id：补一次详情，把剧名/封面写回历史（我们的 PR #19）。
                         HistoryMetaRepair.request()
                     }
                 } catch (e: Exception) {

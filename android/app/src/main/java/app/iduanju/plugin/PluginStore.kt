@@ -662,6 +662,7 @@ class PluginStore(private val ctx: Context,
     private fun isTVBox(text: String): Boolean {
         val o = app.iduanju.core.tvbox.LenientJson.objectOrNull(text) ?: return false
         return o.has("sites") || o.has("spider") || o.has("lives") || o.has("storeHouse") ||
+            o.optJSONArray("pingtai") != null || o.optJSONArray("zhubo") != null ||
             (o.optJSONArray("urls") != null && !o.has("plugins"))
     }
 
@@ -694,7 +695,14 @@ class PluginStore(private val ctx: Context,
             "chapters", "content", "contentBatch", "reviews", "paragraphComments", "audioPlay",
             "accountBookshelf", "accountSetBookshelf", "accountReportNovelProgress",
         )
-        private val http = okhttp3.OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+        // 上游 #88 的 PluginInstallHttp.client 提供旧设备 ISRG Root X1 与「禁降级」跳转策略；
+        // 我们的 DoH 解析叠在上面，防止订阅/插件下载被投毒。
+        private val http: okhttp3.OkHttpClient by lazy {
+            app.iduanju.core.plugin.PluginInstallHttp.client.newBuilder()
+                .dns(app.iduanju.core.net.DohDns)
+                .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
 
         fun checkedDownloadURL(value:String):okhttp3.HttpUrl {
             val u=value.toHttpUrlOrNull()?:throw PluginException("E_INSTALL","插件地址无效")

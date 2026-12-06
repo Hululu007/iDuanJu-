@@ -333,15 +333,17 @@ class LibraryStore(ctx: Context) {
         save()
     }
 
-    /** Merges cloud watch history (e.g. from Hongguo account) while respecting local LWW deletion tombstones. */
-    fun mergeCloudWatchHistory(incoming: List<WatchProgress>) {
-        if (incoming.isEmpty()) return
+    /** Merges cloud watch history (e.g. from Hongguo account); manual sync (`restoreCleared = true`) restores cleared/deleted cloud entries. */
+    fun mergeCloudWatchHistory(incoming: List<WatchProgress>, restoreCleared: Boolean = false): Int {
+        if (incoming.isEmpty()) return 0
+        val incomingSids = incoming.map { normalizePortableSid(it.seriesId) }.toHashSet()
         val (merged, mergedMeta) = mergeWatchHistoryState(
             localItems = history.toList(),
             localMeta = watchHistoryMeta(),
             incomingItems = incoming,
             incomingMeta = WatchHistoryMeta(),
             preferIncomingSyntheticOrder = true,
+            restoreCleared = restoreCleared,
         )
         history.clear()
         history.addAll(merged)
@@ -349,6 +351,7 @@ class LibraryStore(ctx: Context) {
         historyClearedAt = mergedMeta.clearedAt
         for (p in merged) updatePeek(p.seriesId, p.title, p.cover)
         save()
+        return merged.count { it.seriesId in incomingSids }
     }
 
     /**
@@ -669,6 +672,7 @@ class LibraryStore(ctx: Context) {
             incomingItems: List<WatchProgress>,
             incomingMeta: WatchHistoryMeta,
             preferIncomingSyntheticOrder: Boolean = false,
+            restoreCleared: Boolean = false,
         ): Pair<List<WatchProgress>, WatchHistoryMeta> {
             val clearedAt = maxOf(localMeta.clearedAt, incomingMeta.clearedAt)
             val deleted = LinkedHashMap<String, Long>()
@@ -698,8 +702,10 @@ class LibraryStore(ctx: Context) {
             }
 
             val bySid = LinkedHashMap<String, WatchProgress>()
+            val aliveLocalSids = HashSet<String>()
             for (p in localItems) {
                 val nk = normalizePortableSid(p.seriesId)
+                aliveLocalSids += nk
                 val norm = if (nk == p.seriesId) p else p.copy(seriesId = nk)
                 val prev = bySid[nk]
                 bySid[nk] = when {
@@ -708,13 +714,23 @@ class LibraryStore(ctx: Context) {
                     else -> mergeMetadata(prev, norm)
                 }
             }
-            for (p in incomingItems) {
+
+            val suppressedRestores = ArrayList<Pair<Int, WatchProgress>>()
+            var restoreFloor = clearedAt
+            for ((idx, p) in incomingItems.withIndex()) {
                 val nk = normalizePortableSid(p.seriesId)
                 val norm = if (nk == p.seriesId) p else p.copy(seriesId = nk)
                 val prev = bySid[nk]
                 // 上游 Sync v2 的 preferIncomingSyntheticOrder 用于保住云端合成时间戳的播放顺序（#81/#83），
                 // 合并方向只在 mergeMetadata 里挑谁先，元数据两个分支都补；占位标题判定用我们更严的规则
                 // （纯数字雪花 id 永不算标题）——见 isPlaceholderTitle / mergeMetadata。
+                // 上游 #89 的清空恢复保护：本机删过/清空过的条目，云端旧进度不许复活。
+                val delTs = maxOf(deleted[nk] ?: 0L, clearedAt)
+                if (restoreCleared && prev == null && delTs > 0L && norm.updatedAt <= delTs) {
+                    suppressedRestores += idx to norm
+                    if (delTs > restoreFloor) restoreFloor = delTs
+                    continue
+                }
                 val incomingWins = when {
                     prev == null -> true
                     preferIncomingSyntheticOrder &&
@@ -726,6 +742,27 @@ class LibraryStore(ctx: Context) {
                     prev == null -> norm
                     incomingWins -> mergeMetadata(norm, prev)
                     else -> mergeMetadata(prev, norm)
+                }
+            }
+
+            if (suppressedRestores.isNotEmpty()) {
+                val ordered = suppressedRestores.sortedWith(
+                    compareByDescending<Pair<Int, WatchProgress>> { it.second.updatedAt }.thenBy { it.first },
+                )
+                val count = ordered.size.toLong()
+                val maxLifted = restoreFloor + count
+                for (sid in aliveLocalSids) {
+                    val cur = bySid[sid] ?: continue
+                    if (cur.updatedAt > clearedAt && cur.updatedAt <= maxLifted) {
+                        bySid[sid] = cur.copy(updatedAt = cur.updatedAt + count)
+                    }
+                }
+                ordered.forEachIndexed { orderIdx, (_, item) ->
+                    val liftedTs = restoreFloor + (count - orderIdx)
+                    val prev = bySid[item.seriesId]
+                    val lifted = item.copy(updatedAt = liftedTs)
+                    bySid[item.seriesId] = if (prev == null) lifted else mergeMetadata(lifted, prev)
+                    deleted.remove(item.seriesId)
                 }
             }
 
