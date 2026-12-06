@@ -341,6 +341,7 @@ class LibraryStore(ctx: Context) {
             localMeta = watchHistoryMeta(),
             incomingItems = incoming,
             incomingMeta = WatchHistoryMeta(),
+            preferIncomingSyntheticOrder = true,
         )
         history.clear()
         history.addAll(merged)
@@ -630,8 +631,21 @@ class LibraryStore(ctx: Context) {
 
     companion object {
         const val SEARCH_HISTORY_LIMIT = 20
+        const val SYNTHETIC_CLOUD_TS_MAX = 999L
         private const val MAX_SEARCH_TOMBSTONES = 100
         private const val MAX_HISTORY_TOMBSTONES = 500
+
+        /**
+         * Normalizes cloud history/favorite timestamps while preserving cloud newest-first order when
+         * the upstream endpoint omits timestamps (`<= 0`), without overriding real local watch timestamps
+         * or resurrecting local deletion tombstones.
+         */
+        fun cloudHistoryTimestampMs(rawUpdatedAt: Long, index: Int, total: Int): Long = when {
+            rawUpdatedAt > 1_000_000_000_000L -> rawUpdatedAt
+            rawUpdatedAt > 1_000_000_000L -> rawUpdatedAt * 1000L
+            rawUpdatedAt > 0L -> rawUpdatedAt
+            else -> maxOf(1L, (minOf(maxOf(total, 1), SYNTHETIC_CLOUD_TS_MAX.toInt()) - index).toLong())
+        }
 
         /** Normalizes legacy iOS `hg:` and slash-separated `tg:` SIDs into canonical Android/cross-platform form. */
         fun normalizePortableSid(sid: String): String {
@@ -654,6 +668,7 @@ class LibraryStore(ctx: Context) {
             localMeta: WatchHistoryMeta,
             incomingItems: List<WatchProgress>,
             incomingMeta: WatchHistoryMeta,
+            preferIncomingSyntheticOrder: Boolean = false,
         ): Pair<List<WatchProgress>, WatchHistoryMeta> {
             val clearedAt = maxOf(localMeta.clearedAt, incomingMeta.clearedAt)
             val deleted = LinkedHashMap<String, Long>()
@@ -697,11 +712,19 @@ class LibraryStore(ctx: Context) {
                 val nk = normalizePortableSid(p.seriesId)
                 val norm = if (nk == p.seriesId) p else p.copy(seriesId = nk)
                 val prev = bySid[nk]
-                // 上游的三方合并把元数据合并放进 mergeMetadata（两个分支都补），我们用它的结构，
-                // 但占位标题判定换成我们更严的规则（纯数字雪花 id 永不算标题）——见 isPlaceholderTitle。
+                // 上游 Sync v2 的 preferIncomingSyntheticOrder 用于保住云端合成时间戳的播放顺序（#81/#83），
+                // 合并方向只在 mergeMetadata 里挑谁先，元数据两个分支都补；占位标题判定用我们更严的规则
+                // （纯数字雪花 id 永不算标题）——见 isPlaceholderTitle / mergeMetadata。
+                val incomingWins = when {
+                    prev == null -> true
+                    preferIncomingSyntheticOrder &&
+                        prev.updatedAt in 1L..SYNTHETIC_CLOUD_TS_MAX &&
+                        norm.updatedAt in 1L..SYNTHETIC_CLOUD_TS_MAX -> true
+                    else -> norm.updatedAt >= prev.updatedAt
+                }
                 bySid[nk] = when {
                     prev == null -> norm
-                    norm.updatedAt >= prev.updatedAt -> mergeMetadata(norm, prev)
+                    incomingWins -> mergeMetadata(norm, prev)
                     else -> mergeMetadata(prev, norm)
                 }
             }

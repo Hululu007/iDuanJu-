@@ -49,6 +49,7 @@ object SiteVerifyHost {
         val url: String,
         val extraCookieUrls: List<String> = emptyList(),
         val finish: (cookies: String?, ua: String?, detail: String?) -> Unit,
+        val finishPerUrl: ((perUrlCookies: Map<String, String>) -> Unit)? = null,
     )
 
     var pending by mutableStateOf<Pending?>(null)
@@ -70,6 +71,7 @@ object SiteVerifyHost {
         title: String,
         url: String,
         extraCookieUrls: List<String> = emptyList(),
+        onSyncedPerUrl: ((perUrlCookies: Map<String, String>, ua: String) -> Unit)? = null,
         onSynced: (cookies: String, ua: String) -> Unit,
     ): VerifyResult {
         if (Looper.myLooper() == Looper.getMainLooper()) return VerifyResult.failed("不能在主线程上做验证")
@@ -78,10 +80,14 @@ object SiteVerifyHost {
             val completed = AtomicBoolean(false)
             val resultOk = AtomicBoolean(false)
             val detail = AtomicReference<String?>(null)
+            var capturedPerUrl: Map<String, String> = emptyMap()
+            var capturedCookies: String? = null
+            var capturedUa: String = ""
             val finishFn: (String?, String?, String?) -> Unit = { cookies, ua, d ->
                 if (completed.compareAndSet(false, true)) {
                     if (cookies != null) {
-                        runCatching { onSynced(cookies, ua.orEmpty()) }
+                        capturedCookies = cookies
+                        capturedUa = ua.orEmpty()
                         resultOk.set(true)
                     } else {
                         detail.set(d)
@@ -91,7 +97,13 @@ object SiteVerifyHost {
                 }
             }
             mainHandler.post {
-                pending = Pending(title = title, url = url, extraCookieUrls = extraCookieUrls, finish = finishFn)
+                pending = Pending(
+                    title = title,
+                    url = url,
+                    extraCookieUrls = extraCookieUrls,
+                    finish = finishFn,
+                    finishPerUrl = { capturedPerUrl = it },
+                )
             }
             // The sheet itself bows out after GIVE_UP_MS; this is only the backstop.
             latch.await(120, TimeUnit.SECONDS)
@@ -99,7 +111,17 @@ object SiteVerifyHost {
                 detail.set("验证页 120 秒没有回应")
                 mainHandler.post { pending = null }
             }
-            return if (resultOk.get()) VerifyResult.Passed else VerifyResult.failed(detail.get())
+            // Sync the session only once, after the sheet has settled: the merged cookie string feeds
+            // every source sharing this host, while per-URL cookies (#79) keep the domains that each
+            // page visited — up to and including the registrable-domain spelling.
+            if (resultOk.get()) {
+                capturedCookies?.let { runCatching { onSynced(it, capturedUa) } }
+                if (capturedPerUrl.isNotEmpty()) {
+                    runCatching { onSyncedPerUrl?.invoke(capturedPerUrl, capturedUa) }
+                }
+                return VerifyResult.Passed
+            }
+            return VerifyResult.failed(detail.get())
         }
     }
 }
@@ -120,9 +142,11 @@ fun SiteVerifyHostOverlay() {
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
         val merged = LinkedHashMap<String, String>()
+        val perUrl = LinkedHashMap<String, String>()
         fun collect(u: String?) {
             if (u.isNullOrBlank()) return
             val raw = runCatching { cm.getCookie(u) }.getOrNull().orEmpty()
+            if (raw.isNotBlank()) perUrl[u] = raw
             for (seg in raw.split(';')) {
                 val t = seg.trim()
                 val eq = t.indexOf('=')
@@ -147,6 +171,7 @@ fun SiteVerifyHostOverlay() {
         }
         val cookies = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
         val ua = runCatching { webView?.settings?.userAgentString }.getOrNull().orEmpty()
+        req.finishPerUrl?.invoke(perUrl)
         req.finish(cookies, ua, null)
     }
 
