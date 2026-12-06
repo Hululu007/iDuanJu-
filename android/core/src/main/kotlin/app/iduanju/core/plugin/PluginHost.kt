@@ -113,6 +113,14 @@ class PluginHost(
     }
     private val baseHttp = OkHttpClient.Builder().dns(app.iduanju.core.net.DohDns).cookieJar(jar).followRedirects(false).followSslRedirects(false).build()
     private val directHttp = baseHttp.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
+    private val tlsHttp by lazy { PluginTls.clientFrom(baseHttp) }
+    private val tlsDirectHttp by lazy { tlsHttp.newBuilder().proxy(java.net.Proxy.NO_PROXY).build() }
+
+    private fun httpClientFor(url: HttpUrl, direct: Boolean): OkHttpClient = when {
+        PluginTls.appliesTo(url) -> if (direct) tlsDirectHttp else tlsHttp
+        else -> if (direct) directHttp else baseHttp
+    }
+
     private var requestsThisCall = 0
     private val window = ArrayDeque<Long>()
     private val html = HashMap<Int, Element>()
@@ -552,7 +560,6 @@ class PluginHost(
         val extraCookies = sanitizeCookieMap(a.optJSONObject("cookies"))
         val respType = a.optString("responseType", "text")
         val cfMode = a.optString("cloudflare", "auto")
-        val client = (if (direct) directHttp else baseHttp).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
         var hops = 0; var m = method; var bd = body; var cfRetries = 0
         // Set when a verified site still challenges OkHttp: the request has to come from the browser engine.
         var forceBrowser = false
@@ -573,6 +580,7 @@ class PluginHost(
                 headers.forEach { (k, v) -> rb.header(k, v) }
                 if (bd != null || m == "POST" || m == "PUT" || m == "PATCH") rb.method(m, (bd ?: ByteArray(0)).toRequestBody(ctype?.toMediaTypeOrNull())) else rb.method(m, null)
                 try {
+                    val client = httpClientFor(url, direct).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
                     client.newCall(rb.build()).execute().use { r ->
                         val bytes = r.body?.byteStream()?.use { s -> readCapped(s, MAX_BODY + 1) } ?: ByteArray(0)
                         if (bytes.size > MAX_BODY) throw PluginException("E_NETWORK", "响应超过 20MB")

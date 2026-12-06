@@ -1,0 +1,24 @@
+package app.iduanju.core.plugin
+
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+object PluginImageHttp {
+    private const val CALL_TIMEOUT_SECONDS = 20L
+
+    private val systemHttp = OkHttpClient.Builder()
+        // 本仓自有修复：图床一律走 DoH（与插件业务请求同一解析器），失败自动回落系统 DNS。
+        .dns(app.iduanju.core.net.DohDns)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .cookieJar(CookieJar.NO_COOKIES)
+        .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+    private val tlsHttp by lazy { PluginTls.clientFrom(systemHttp) }
+
+    /** 调用方须先授权当前跳转目标，且每一跳均须重新选择客户端。 */
+    fun clientForAuthorizedUrl(url: HttpUrl): OkHttpClient =
+        if (PluginTls.appliesTo(url)) tlsHttp else systemHttp
+}
