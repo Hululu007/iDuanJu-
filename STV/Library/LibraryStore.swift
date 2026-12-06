@@ -611,8 +611,6 @@ final class LibraryStore: ObservableObject {
                 combinedByCanonical[ck] = incomingWins
                     ? mergeProgressMetadata(item, fallback: prev)
                     : mergeProgressMetadata(prev, fallback: item)
-                    ? mergeProgressMetadata(item, fallback: prev)
-                    : mergeProgressMetadata(prev, fallback: item)
             } else {
                 combinedByCanonical[ck] = item
             }
