@@ -272,20 +272,17 @@ class PluginAccountManager(ctx: Context) {
                     val o = withContext(Dispatchers.IO) {
                         ia.plugins.video(pluginId).callRaw("accountHistory", JSONObject().put("page", 1), 20.0)
                     }
-                    val list = PluginOut.objs(o.opt("items"), 200).mapNotNull { it ->
+                    val rawItems = PluginOut.objs(o.opt("items"), 200)
+                    val list = rawItems.mapIndexedNotNull { idx, it ->
                         val rawSid = PluginOut.s(it.opt("seriesId") ?: it.opt("id"), 120)
                         // 云端历史常常只给 book_id：纯数字 id 绝不能当标题写进历史（否则列表显示 19 位数字）。
                         val title = app.iduanju.core.history.WatchHistoryText.cleanTitle(PluginOut.s(it.opt("title"), 200), rawSid)
-                        if (rawSid.isEmpty() || ContentFilter.isBlocked(listOf(title))) return@mapNotNull null
+                        if (rawSid.isEmpty() || ContentFilter.isBlocked(listOf(title))) return@mapIndexedNotNull null
                         val ep = maxOf(1, it.optInt("episodeNumber", 1))
                         val posMs = it.optDouble("positionMs", 0.0).coerceAtLeast(0.0)
                         val durMs = it.optDouble("durationMs", 0.0).coerceAtLeast(0.0)
                         val updRaw = it.optLong("updatedAtMs", 0L)
-                        val updatedAt = when {
-                            updRaw > 1_000_000_000_000L -> updRaw
-                            updRaw > 1_000_000_000L -> updRaw * 1000L
-                            else -> System.currentTimeMillis()
-                        }
+                        val updatedAt = app.iduanju.data.LibraryStore.cloudHistoryTimestampMs(updRaw, idx, rawItems.size)
                         WatchProgress(
                             seriesId = PluginVideo.sid(pluginId, rawSid),
                             title = title,
@@ -314,12 +311,13 @@ class PluginAccountManager(ctx: Context) {
                     val o = withContext(Dispatchers.IO) {
                         ia.plugins.video(pluginId).callRaw("accountFavorites", JSONObject().put("page", 1), 20.0)
                     }
-                    val list = PluginOut.objs(o.opt("items"), 200).mapNotNull { it ->
+                    val rawFavs = PluginOut.objs(o.opt("items"), 200)
+                    val list = rawFavs.mapIndexedNotNull { idx, it ->
                         val rawSid = PluginOut.s(it.opt("id") ?: it.opt("seriesId"), 120)
                         val title = PluginOut.s(it.opt("title"), 200)
-                        if (rawSid.isEmpty() || title.isEmpty() || ContentFilter.isBlocked(listOf(title))) return@mapNotNull null
+                        if (rawSid.isEmpty() || title.isEmpty() || ContentFilter.isBlocked(listOf(title))) return@mapIndexedNotNull null
                         val cover = PluginOut.url(it.opt("cover"))
-                        val upd = it.optLong("updatedAtMs", 0L).let { t -> if (t > 0L) t else System.currentTimeMillis() }
+                        val upd = app.iduanju.data.LibraryStore.cloudHistoryTimestampMs(it.optLong("updatedAtMs", 0L), idx, rawFavs.size)
                         Triple(PluginVideo.sid(pluginId, rawSid), title to cover, upd)
                     }
                     if (list.isNotEmpty()) {

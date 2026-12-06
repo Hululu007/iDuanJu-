@@ -33,6 +33,8 @@ final class MPVMetalView: UIView {
     var metalLayer: MPVMetalLayer { layer as! MPVMetalLayer }
     var onResize: (() -> Void)?
     private var reportedDrawableSize = CGSize.zero
+    var hasValidDrawableSize: Bool { reportedDrawableSize.width > 1 && reportedDrawableSize.height > 1 }
+    var currentDrawableSize: CGSize { reportedDrawableSize }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -93,6 +95,9 @@ final class MPVMetalView: UIView {
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var lastURL: URL?
     private var refitTask: Task<Void, Never>?
+    private var pendingVideoRefit = false
+    private var voNeedsInitialRefit = true
+    private var refitMaskUntil: CFTimeInterval = 0
     private static let videoQueueKey = DispatchSpecificKey<Void>()
     private let videoQueue: DispatchQueue = {
         let q = DispatchQueue(label: "stv.mpv.video", qos: .userInitiated)
@@ -122,11 +127,15 @@ final class MPVMetalView: UIView {
             var pausedForCache = false, coreIdle = true, playbackStarted = false, eofReached = false, paused = true
             /// Bumped by `load`: late events of the previous file must not overwrite the new file's state.
             var accepting = true
+            var awaitingStartFile = false
+            var activeEntryID: Int64 = 0
+            var seekCount = 0
+            var pausedForCacheTransitions = 0
         }
         private let lock = NSLock()
         private var v = Values()
         func read<T>(_ f: (Values) -> T) -> T { lock.lock(); defer { lock.unlock() }; return f(v) }
-        func write(_ f: (inout Values) -> Void) { lock.lock(); f(&v); lock.unlock() }
+        @discardableResult func write<T>(_ f: (inout Values) -> T) -> T { lock.lock(); defer { lock.unlock() }; return f(&v) }
     }
     private let state = State()
     private var cachedTime: Double { get { state.read { $0.time } } set { state.write { $0.time = newValue } } }
@@ -164,7 +173,15 @@ final class MPVMetalView: UIView {
         }
         observeCoreProperties(handle)
         hostView.onResize = { [weak self] in
-            Task { @MainActor [weak self] in self?.scheduleVideoRefit() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.mounted {
+                    self.voNeedsInitialRefit = false
+                    self.scheduleVideoRefit()
+                } else {
+                    self.pendingVideoRefit = true
+                }
+            }
         }
         observeAppLifecycle()
         startEventLoop()
@@ -300,11 +317,14 @@ final class MPVMetalView: UIView {
         // Audio: AudioUnit output with FFmpeg decoding DTS / DTS-HD / TrueHD / AC3 / E-AC3.
         setOpt("ao", "audiounit")
         setOpt("audio-channels", "auto-safe")
+        setOpt("audio-pitch-correction", "yes")
+        setOpt("framedrop", "vo")
         setOpt("keep-open", "yes")
         setOpt("pause", "yes")
         setOpt("sub-auto", "fuzzy")
         setOpt("demuxer-max-bytes", "64MiB")
         setOpt("demuxer-max-back-bytes", "16MiB")
+        setOpt("demuxer-seekable-cache", "yes")
         // Start as soon as there is something to show: short probe, no initial cache pause, small refill after a stall.
         setOpt("demuxer-lavf-analyzeduration", "2")
         setOpt("demuxer-lavf-o", "allowed_extensions=ALL")
@@ -348,17 +368,41 @@ final class MPVMetalView: UIView {
                 guard let self, !self.shuttingDown else { break }
 
                 switch event.event_id {
+                case MPV_EVENT_START_FILE:
+                    let start = event.data.assumingMemoryBound(to: mpv_event_start_file.self).pointee
+                    state.write {
+                        $0.awaitingStartFile = false
+                        $0.activeEntryID = start.playlist_entry_id
+                    }
+
                 case MPV_EVENT_FILE_LOADED:
+                    // Enable event acceptance synchronously on `eventQueue` so `MPV_EVENT_PLAYBACK_RESTART` and
+                    // initial `time-pos` arriving microseconds later (e.g. local CENC proxy / cached MP4) are not dropped
+                    // before `@MainActor` runs `handleFileLoaded()`.
+                    let relevant = state.write { v -> Bool in
+                        guard !v.awaitingStartFile, v.activeEntryID >= 0 else { return false }
+                        v.accepting = true
+                        return true
+                    }
+                    guard relevant else { continue }
                     Task { @MainActor [weak self] in self?.handleFileLoaded() }
 
                 case MPV_EVENT_PLAYBACK_RESTART:
                     state.write { if $0.accepting { $0.playbackStarted = true } }
 
+                case MPV_EVENT_SEEK:
+                    state.write { if $0.accepting { $0.seekCount += 1 } }
+
                 case MPV_EVENT_END_FILE:
                     let end = event.data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
                     let reason = end.reason
                     let errCode = end.error
-                    Task { @MainActor [weak self] in self?.handleEndFile(reason: reason, error: errCode) }
+                    let entryID = end.playlist_entry_id
+                    let relevant = state.read { v -> Bool in
+                        !v.awaitingStartFile && v.activeEntryID > 0 && entryID == v.activeEntryID
+                    }
+                    guard relevant else { continue }
+                    Task { @MainActor [weak self] in self?.handleEndFile(reason: reason, error: errCode, entryID: entryID) }
 
                 case MPV_EVENT_PROPERTY_CHANGE:
                     let prop = event.data.assumingMemoryBound(to: mpv_event_property.self).pointee
@@ -395,7 +439,9 @@ final class MPVMetalView: UIView {
         }
     }
 
-    private func handleEndFile(reason: mpv_end_file_reason, error: Int32) {
+    private func handleEndFile(reason: mpv_end_file_reason, error: Int32, entryID: Int64) {
+        let stillCurrent = state.read { !$0.awaitingStartFile && $0.activeEntryID == entryID }
+        guard stillCurrent else { return }
         if reason == MPV_END_FILE_REASON_ERROR {
             let msg = String(cString: mpv_error_string(error))
             if let cont = loadContinuation {
@@ -413,7 +459,13 @@ final class MPVMetalView: UIView {
     nonisolated private static func storeDouble(_ tag: UInt64, _ val: Double, in state: State) {
         state.write { v in
             switch tag {
-            case 1: if v.accepting { v.time = max(0, val) }
+            case 1:
+                if v.accepting {
+                    v.time = max(0, val)
+                    if !v.paused && !v.coreIdle && val > v.startTime + 0.05 {
+                        v.playbackStarted = true
+                    }
+                }
             case 2: v.duration = max(0, val)
             case 3: v.buffered = max(0, val)
             default: break
@@ -429,7 +481,9 @@ final class MPVMetalView: UIView {
         }
         state.write { v in
             switch tag {
-            case 4: v.pausedForCache = val
+            case 4:
+                if v.pausedForCache != val && v.accepting { v.pausedForCacheTransitions += 1 }
+                v.pausedForCache = val
             case 5: v.paused = val
             case 11:
                 v.coreIdle = val
@@ -512,6 +566,7 @@ final class MPVMetalView: UIView {
         generation += 1
         let gen = generation
         mounted = false
+        refitMaskUntil = 0
         state.write { v in
             v.pausedForCache = false
             v.coreIdle = true
@@ -570,26 +625,43 @@ final class MPVMetalView: UIView {
             }
             self.loadContinuation = cont
             let target = u.isFileURL ? u.path : u.absoluteString
-            self.command(["loadfile", target, "replace"])
+            self.state.write {
+                $0.accepting = false
+                $0.awaitingStartFile = true
+            }
+            let rc = self.command(["loadfile", target, "replace"])
+            if rc < 0, let pending = self.loadContinuation {
+                self.loadContinuation = nil
+                self.state.write { $0.awaitingStartFile = false }
+                pending.resume(throwing: Failure.engine("MPV 加载命令失败 (\(rc))"))
+            }
         }
 
         if timedOut { throw Failure.timeout }
         guard generation == gen else { throw CancellationError() }
         mounted = true
         refreshTrackLists()
+        if pendingVideoRefit || (voNeedsInitialRefit && hostView.hasValidDrawableSize) {
+            voNeedsInitialRefit = false
+            if drawableNeedsRefit() {
+                scheduleVideoRefit()
+            } else {
+                pendingVideoRefit = false
+            }
+        }
     }
 
-    private func command(_ args: [String]) {
-        guard let handle = mpv else { return }
-        Self.runCommand(handle, args)
+    @discardableResult private func command(_ args: [String]) -> Int32 {
+        guard let handle = mpv else { return -1 }
+        return Self.runCommand(handle, args)
     }
 
-    nonisolated private static func runCommand(_ handle: OpaquePointer, _ args: [String]) {
+    @discardableResult nonisolated private static func runCommand(_ handle: OpaquePointer, _ args: [String]) -> Int32 {
         var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
         cArgs.append(nil)
         defer { cArgs.forEach { if let p = $0 { free(p) } } }
         var constArgs: [UnsafePointer<CChar>?] = cArgs.map { UnsafePointer($0) }
-        _ = constArgs.withUnsafeMutableBufferPointer { buf in
+        return constArgs.withUnsafeMutableBufferPointer { buf in
             mpv_command(handle, buf.baseAddress)
         }
     }
@@ -635,14 +707,29 @@ final class MPVMetalView: UIView {
     func stop() {
         generation += 1
         refitTask?.cancel()
+        refitMaskUntil = 0
         suspendedForBackground = false
         resumeAfterBackground = false
         mounted = false
+        state.write {
+            $0.accepting = false
+            $0.awaitingStartFile = false
+            $0.activeEntryID = -1
+        }
         if let cont = loadContinuation {
             loadContinuation = nil
             cont.resume(throwing: CancellationError())
         }
         command(["stop"])
+    }
+
+    private func drawableNeedsRefit() -> Bool {
+        let target = hostView.currentDrawableSize
+        guard target.width > 1, target.height > 1 else { return false }
+        guard let osdW = getIntProperty("osd-width"), let osdH = getIntProperty("osd-height"), osdW > 0, osdH > 0 else {
+            return true
+        }
+        return abs(CGFloat(osdW) - target.width) > 2 || abs(CGFloat(osdH) - target.height) > 2
     }
 
     /// MPVKit's MoltenVK context reads the Metal drawable size when the video output is built.
@@ -651,11 +738,25 @@ final class MPVMetalView: UIView {
     /// preserving the active `vid` track and guarding against teardown races.
     private func scheduleVideoRefit() {
         guard !suspendedForBackground else { return }
+        guard mounted else {
+            pendingVideoRefit = true
+            return
+        }
+        pendingVideoRefit = false
         refitTask?.cancel()
         refitTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            guard !Task.isCancelled, let self, !self.shuttingDown, !self.suspendedForBackground, self.mounted else { return }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled, let self, !self.shuttingDown, !self.suspendedForBackground else { return }
+            guard self.mounted else {
+                self.pendingVideoRefit = true
+                return
+            }
+            guard self.drawableNeedsRefit() else { return }
             guard let handle = self.mpv else { return }
+            let wasPlaying = self.state.read { $0.playbackStarted && !$0.paused && !$0.pausedForCache }
+            if wasPlaying {
+                self.refitMaskUntil = CACurrentMediaTime() + 1.2
+            }
             let activeVid = self.getStringProperty("vid") ?? "auto"
             self.videoQueue.async { [weak self] in
                 guard let self, !self.shuttingDown else { return }
@@ -669,10 +770,20 @@ final class MPVMetalView: UIView {
     var duration: Double { cachedDuration }
     var bufferedUntil: Double { max(cachedTime, cachedBuffered) }
     var presentationSize: CGSize { cachedSize }
+    #if DEBUG
+    var debugSeekCount: Int { state.read { $0.seekCount } }
+    var debugPausedForCacheTransitions: Int { state.read { $0.pausedForCacheTransitions } }
+    var debugOutputSize: CGSize {
+        CGSize(width: getIntProperty("osd-width") ?? 0, height: getIntProperty("osd-height") ?? 0)
+    }
+    #endif
     var isWaiting: Bool {
-        state.read { v in
+        let masked = CACurrentMediaTime() < refitMaskUntil
+        return state.read { v in
             if v.paused || v.eofReached { return false }
-            return v.pausedForCache || v.coreIdle || !v.playbackStarted
+            if v.pausedForCache { return true }
+            if masked && v.playbackStarted { return false }
+            return v.coreIdle || !v.playbackStarted
         }
     }
     var hasRenderedFrame: Bool {

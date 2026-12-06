@@ -212,7 +212,8 @@ final class LibraryStore: ObservableObject {
             localItems: progress,
             localMeta: progressMeta,
             incomingItems: Dictionary(items.map { ($0.series.id, $0) }, uniquingKeysWith: { a, b in b.updatedAt >= a.updatedAt ? b : a }),
-            incomingMeta: WatchHistoryMeta()
+            incomingMeta: WatchHistoryMeta(),
+            preferIncomingSyntheticOrder: true
         )
         progress = merged
         progressMeta = mergedMeta
@@ -262,9 +263,9 @@ final class LibraryStore: ObservableObject {
         guard !items.isEmpty else { return }
         var addedMap: [String: Int64] = [:]
         var seriesList: [HGSeries] = []
-        for entry in items {
+        for (idx, entry) in items.enumerated() {
             let ck = Self.portableSid(for: entry.series)
-            let ts = entry.updatedAtMs > 0 ? entry.updatedAtMs : Int64(Date().timeIntervalSince1970 * 1000.0)
+            let ts = Self.cloudHistoryTimestampMs(rawUpdatedAtMs: Double(entry.updatedAtMs), index: idx, total: items.count)
             if ts > (addedMap[ck] ?? 0) { addedMap[ck] = ts }
             seriesList.append(entry.series)
         }
@@ -531,11 +532,26 @@ final class LibraryStore: ObservableObject {
         return (.hongguo, sid)
     }
 
+    nonisolated static let syntheticCloudTimestampMaxMs: Int64 = 999
+
+    nonisolated static func cloudHistoryTimestampMs(rawUpdatedAtMs: Double, index: Int, total: Int) -> Int64 {
+        if rawUpdatedAtMs > 1_000_000_000_000 { return Int64(rawUpdatedAtMs.rounded()) }
+        if rawUpdatedAtMs > 1_000_000_000 { return Int64((rawUpdatedAtMs * 1000.0).rounded()) }
+        if rawUpdatedAtMs > 0 { return Int64(rawUpdatedAtMs.rounded()) }
+        let cappedTotal = min(max(total, 1), Int(syntheticCloudTimestampMaxMs))
+        return Int64(max(1, cappedTotal - index))
+    }
+
+    nonisolated static func cloudHistoryDate(rawUpdatedAtMs: Double, index: Int, total: Int) -> Date {
+        Date(timeIntervalSince1970: Double(cloudHistoryTimestampMs(rawUpdatedAtMs: rawUpdatedAtMs, index: index, total: total)) / 1000.0)
+    }
+
     nonisolated static func mergeWatchHistory(
         localItems: [String: WatchProgress],
         localMeta: WatchHistoryMeta,
         incomingItems: [String: WatchProgress],
-        incomingMeta: WatchHistoryMeta
+        incomingMeta: WatchHistoryMeta,
+        preferIncomingSyntheticOrder: Bool = false
     ) -> ([String: WatchProgress], WatchHistoryMeta) {
         let clearedAt = max(localMeta.clearedAt, incomingMeta.clearedAt)
         var deleted: [String: Int64] = [:]
@@ -582,9 +598,19 @@ final class LibraryStore: ObservableObject {
         for item in incomingItems.values {
             let ck = portableSid(for: item.series)
             if let prev = combinedByCanonical[ck] {
-                // 上游的三方合并把元数据合并放进 mergeProgressMetadata（两个分支都补），用它；
-                // 占位标题判定在里面换成 WatchHistoryText.cleanTitle（纯数字雪花 id 永不算标题）。
-                combinedByCanonical[ck] = item.updatedAt >= prev.updatedAt
+                // 上游 Sync v2 的 preferIncomingSyntheticOrder 保住云端合成时间戳的播放顺序（#81/#83）；
+                // 元数据方向只决定谁先，两个分支都走 mergeProgressMetadata（占位标题判定换成
+                // WatchHistoryText.cleanTitle：纯数字雪花 id 永不算标题）。
+                let prevMs = Int64((prev.updatedAt.timeIntervalSince1970 * 1000.0).rounded())
+                let itemMs = Int64((item.updatedAt.timeIntervalSince1970 * 1000.0).rounded())
+                let incomingWins = (preferIncomingSyntheticOrder &&
+                    (1...syntheticCloudTimestampMaxMs).contains(prevMs) &&
+                    (1...syntheticCloudTimestampMaxMs).contains(itemMs))
+                    ? true
+                    : (item.updatedAt >= prev.updatedAt)
+                combinedByCanonical[ck] = incomingWins
+                    ? mergeProgressMetadata(item, fallback: prev)
+                    : mergeProgressMetadata(prev, fallback: item)
                     ? mergeProgressMetadata(item, fallback: prev)
                     : mergeProgressMetadata(prev, fallback: item)
             } else {
