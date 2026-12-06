@@ -461,7 +461,7 @@ class HongguoWebAccount(ctx: Context) {
         }.getOrDefault(emptyList())
         if (parsed.isNotEmpty()) {
             withContext(Dispatchers.Main + NonCancellable) {
-                app.iduanju.IdjApp.instance.library.mergeCloudWatchHistory(parsed)
+                app.iduanju.IdjApp.instance.library.mergeCloudWatchHistory(parsed, restoreCleared = force)
             }
             // 网页接口只回 book_id + 进度：缺的剧名/封面靠详情补齐（不会拿 id 当标题展示）。
             app.iduanju.plugin.HistoryMetaRepair.request()
@@ -482,20 +482,48 @@ class HongguoWebAccount(ctx: Context) {
         val out = ArrayList<WatchProgress>()
         for (i in 0 until total) {
             val o = arr.optJSONObject(i) ?: continue
-            // 同一份数据在不同接口里可能把剧目信息包在 video_data / video / book / series 里
-            val objs = listOfNotNull(o, o.optJSONObject("video_data"), o.optJSONObject("video"), o.optJSONObject("book"), o.optJSONObject("series"))
+            // 上游 #89：云历史把剧目信息包在 series_detail / video_data 等里，还带 vid_list 可反推集数；
+            // 我们的 PR #19 要求「绝不让 id 当标题」——取到的标题一律过 cleanTitle，缺标题留给 HistoryMetaRepair。
+            val detail = o.optJSONObject("series_detail")
+            val objs = listOfNotNull(o, o.optJSONObject("video_data"), o.optJSONObject("video"), o.optJSONObject("book"), o.optJSONObject("series"), detail)
             fun field(vararg keys: String): String = keys.firstNotNullOfOrNull { k ->
                 objs.firstNotNullOfOrNull { x -> x.optString(k).trim().takeIf { v -> v.isNotEmpty() } }
             } ?: ""
             val sid = field("seriesId", "series_id", "book_id", "bookId")
             if (sid.isEmpty() || !sid.all { it.isDigit() }) continue
             // 只给 id 时留空，交给 HistoryMetaRepair 按 id 补详情；绝不把 id 当标题
-            val title = app.iduanju.core.history.WatchHistoryText.cleanTitle(field("seriesTitle", "series_title", "series_name", "book_name", "title"), sid)
-            val cover = field("seriesCover", "series_cover", "series_cover_url", "thumb_url", "cover")
-            val ep = field("episode", "vid_index", "episode_number", "ep").toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val title = app.iduanju.core.history.WatchHistoryText.cleanTitle(
+                field("series_name", "series_title", "seriesTitle", "book_name", "title"),
+                sid,
+            )
+            val coverRaw = field("series_cover", "series_cover_url", "seriesCover", "thumb_url", "cover")
+            val cover = when {
+                coverRaw.startsWith("//") -> "https:$coverRaw"
+                coverRaw.startsWith("http://", ignoreCase = true) -> "https://" + coverRaw.substring(7)
+                else -> coverRaw
+            }
+            val itemId = field("item_id", "vid")
+            val vidList = detail?.optJSONArray("vid_list")
+            var epFromVidList = 0
+            if (itemId.isNotEmpty() && vidList != null) {
+                for (j in 0 until vidList.length()) {
+                    if (vidList.optString(j).trim() == itemId) {
+                        epFromVidList = j + 1
+                        break
+                    }
+                }
+            }
+            val clamped = o.optBoolean("clamped_to_max_episode", false)
+            val explicitEp = field("watched_episode", "episode", "vid_index", "episode_number", "ep")
+                .toIntOrNull()?.takeIf { n -> n > 0 } ?: 0
+            val ep = maxOf(
+                1,
+                if (clamped) (if (explicitEp > 0) explicitEp else epFromVidList)
+                else (if (epFromVidList > 0) epFromVidList else explicitEp),
+            )
             val posRaw = field("positionMs", "current_play_position", "play_position", "progress_ms").toDoubleOrNull() ?: 0.0
-            val durRaw = field("durationMs", "duration_ms", "duration").toDoubleOrNull() ?: 0.0
-            val updRaw = field("updatedAtMs", "read_timestamp_ms", "update_time_ms", "read_time").toLongOrNull() ?: 0L
+            val durRaw = field("durationMs", "current_total_time", "duration_ms", "duration").toDoubleOrNull() ?: 0.0
+            val updRaw = field("updatedAtMs", "read_timestamp_ms", "read_timestamp", "update_time_ms", "read_time").toLongOrNull() ?: 0L
             val sec = if (posRaw > 1000.0) posRaw / 1000.0 else posRaw
             val dur = if (durRaw > 1000.0) durRaw / 1000.0 else durRaw
             val updatedAt = LibraryStore.cloudHistoryTimestampMs(updRaw, i, total)
