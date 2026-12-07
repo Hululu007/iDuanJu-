@@ -62,6 +62,8 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        app.iduanju.ui.components.GlassRenderSafety.init(this)
+        app.iduanju.ui.components.StartupCrashLog.install(this)
         settings = SettingsStore(this)
         // 「DNS 加密解析」默认开：启动时把用户设置推给 DoH 解析器（只影响 OkHttp 请求）
         app.iduanju.core.net.DohDns.enabled = settings.dnsOverHttps
