@@ -5,9 +5,12 @@ struct ProfileView: View {
     @State private var loginPluginID: String?
     @State private var backupBusy: String?
     @State private var refreshTick = 0
+    @State private var showUpdateMirror = false
+    @State private var showReleaseList = false
 
     @ObservedObject private var webdav = WebDAVSync.shared
     @ObservedObject private var theme = AppThemeStore.shared
+    @ObservedObject private var updater = AppUpdater.shared
     @Environment(\.layoutMetrics) private var layout
 
     var body: some View {
@@ -38,6 +41,7 @@ struct ProfileView: View {
                         VStack(alignment: .leading, spacing: 22) {
                             ProfileAppearanceSection()
                             ProfileLinks(refreshTick: refreshTick)
+                            updateSection
                             backupAndMaintenance
                             versionFooter
                         }
@@ -52,6 +56,7 @@ struct ProfileView: View {
                         ProfileLibrary()
                         ProfileAppearanceSection()
                         ProfileLinks(refreshTick: refreshTick)
+                        updateSection
                         backupAndMaintenance
                         versionFooter
                     }
@@ -76,10 +81,41 @@ struct ProfileView: View {
                 }
             }
         }
+        .sheet(isPresented: $showUpdateMirror) {
+            AppUpdateMirrorSheet(updater: updater) { toast in
+                message = toast
+            }
+        }
+        .sheet(isPresented: $showReleaseList) {
+            AppReleaseListSheet(updater: updater)
+        }
         .dsToast($message, icon: "checkmark.circle.fill", bottom: 16)
     }
 
     private struct LoginTarget: Identifiable { let id: String }
+
+    @ViewBuilder private var updateSection: some View {
+        DSSection("版本列表", separatorInset: 58) {
+            DSRow(
+                "iOS 版本列表",
+                icon: "clock.arrow.circlepath",
+                subtitle: "查看全部 iOS 历史版本，可按需手动下载 IPA 升级或回退",
+                value: updater.currentVersionString,
+                chevron: true
+            ) {
+                showReleaseList = true
+            }
+            DSRow(
+                "下载加速镜像",
+                icon: "network",
+                subtitle: "国内网络可配置 GitHub 加速前缀",
+                value: updater.mirrorLabel,
+                chevron: true
+            ) {
+                showUpdateMirror = true
+            }
+        }
+    }
 
     @ViewBuilder private var backupAndMaintenance: some View {
         DSSection(

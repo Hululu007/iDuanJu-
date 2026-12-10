@@ -177,7 +177,7 @@ class SettingsStore(ctx: Context) {
         val folder = HomeFolder(id = fid, name = cleanName, icon = icon, sourceKeys = normKeys, lastActiveKey = normKeys.firstOrNull(), locked = locked)
         val nextFolders = cleanedExisting + folder
         homeFolders = nextFolders
-        if (locked) unlockedFolderIds = unlockedFolderIds + fid
+        if (locked) unlockedFolderIds = unlockedFolderIds - fid
         writeFolders(nextFolders)
         setHomeHiddenBatch(normKeys, false)
 
@@ -207,6 +207,7 @@ class SettingsStore(ctx: Context) {
             }
         }
         homeFolders = next
+        if (updated.locked) unlockedFolderIds = unlockedFolderIds - updated.id
         writeFolders(next)
         setHomeHiddenBatch(normKeys, false)
     }
@@ -295,6 +296,10 @@ class SettingsStore(ctx: Context) {
 
     fun markFolderUnlocked(folderId: String, unlocked: Boolean = true) {
         unlockedFolderIds = if (unlocked) unlockedFolderIds + folderId else unlockedFolderIds - folderId
+    }
+
+    fun relockFolders() {
+        if (unlockedFolderIds.isNotEmpty()) unlockedFolderIds = emptySet()
     }
 
     fun pinTopBarToken(token: String, visibleTokens: List<String>) {
