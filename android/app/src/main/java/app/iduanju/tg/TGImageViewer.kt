@@ -295,7 +295,11 @@ private fun clampZoomOffset(raw: Offset, scale: Float, size: IntSize): Offset {
 }
 
 private val photoSaveHttp by lazy {
-    OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
+    // Telegram 图床在国内常被投毒，和其它客户端一样走 fork 的 DoH 解析（失败自动回落系统 DNS）。
+    OkHttpClient.Builder()
+        .dns(app.iduanju.core.net.DohDns)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .build()
 }
 
 private suspend fun saveTelegramPhotoToGallery(ctx: Context, url: String): String? = withContext(Dispatchers.IO) {
