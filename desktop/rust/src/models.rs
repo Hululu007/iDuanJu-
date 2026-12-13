@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const APP_VERSION: &str = "1.0.21";
+pub const APP_VERSION: &str = "1.0.27";
 pub const PLUGIN_COMPAT_VERSION: &str = "1.6.50";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1023,6 +1023,8 @@ pub struct AppSettings {
     pub enable_tvbox: bool,
     #[serde(default)]
     pub enable_maccms: bool,
+    #[serde(default = "default_true")]
+    pub enable_telegram: bool,
     #[serde(default)]
     pub show_adult: bool,
     #[serde(default = "default_cas")]
@@ -1039,10 +1041,14 @@ pub struct AppSettings {
     pub danmaku_top_ratio: f64,
     #[serde(default = "default_dm_font_size")]
     pub danmaku_font_size: f64,
+    #[serde(default = "default_dm_speed")]
+    pub danmaku_speed: f64,
     #[serde(default = "default_playback_speed")]
     pub default_playback_speed: f64,
     #[serde(default = "default_video_volume")]
     pub video_volume: f64,
+    #[serde(default = "default_music_volume")]
+    pub music_volume: f64,
     #[serde(default = "default_true")]
     pub auto_next_episode: bool,
     #[serde(default = "default_prebuffer_episodes")]
@@ -1116,10 +1122,16 @@ fn default_dm_area() -> f64 {
 fn default_dm_font_size() -> f64 {
     20.0
 }
+fn default_dm_speed() -> f64 {
+    1.0
+}
 fn default_playback_speed() -> f64 {
     1.0
 }
 fn default_video_volume() -> f64 {
+    1.0
+}
+fn default_music_volume() -> f64 {
     1.0
 }
 fn default_prebuffer_episodes() -> u32 {
@@ -1147,6 +1159,7 @@ impl Default for AppSettings {
             dark_mode: true,
             enable_tvbox: false,
             enable_maccms: false,
+            enable_telegram: true,
             show_adult: false,
             cas_sharpen: default_cas(),
             hdr_tone_mapping: true,
@@ -1155,8 +1168,10 @@ impl Default for AppSettings {
             danmaku_opacity: default_dm_opacity(),
             danmaku_top_ratio: default_dm_area(),
             danmaku_font_size: default_dm_font_size(),
+            danmaku_speed: default_dm_speed(),
             default_playback_speed: default_playback_speed(),
             video_volume: default_video_volume(),
+            music_volume: default_music_volume(),
             auto_next_episode: true,
             prebuffer_episodes: default_prebuffer_episodes(),
             font_preset: default_font_preset(),
