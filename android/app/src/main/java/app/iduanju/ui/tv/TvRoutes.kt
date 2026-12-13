@@ -5,6 +5,8 @@ import android.net.Uri
 /** 电视端路由：一级 Tab 用 saveState / restoreState 切换；detail / player 复用 ui/Routes.kt 的字符串格式。 */
 object TvRoutes {
     const val HOME = "tv-home"
+    /** 影视仓：TVBox 订阅提供的一等入口（左导航第 5 项）。 */
+    const val TVBOX = "tv-tvbox"
     const val SEARCH = "tv-search"
     const val DISCOVER = "tv-discover"
     const val MINE = "tv-mine"
@@ -18,7 +20,7 @@ object TvRoutes {
     const val DETAIL = "detail/{sid}"
     const val PLAYER = "player/{sid}/{ep}"
 
-    val TABS = listOf(HOME, SEARCH, DISCOVER, MINE)
+    val TABS = listOf(HOME, TVBOX, SEARCH, DISCOVER, MINE)
 
     /** 首页货架「全部」的通用网格页。 */
     fun collection(title: String, ids: List<String>): String =

@@ -57,12 +57,14 @@ private data class RailTab(val route: String, val label: String, val icon: TvIco
 private val RailTabs = listOf(
     RailTab(TvRoutes.SEARCH, "搜索", TvIcon.Search),
     RailTab(TvRoutes.HOME, "首页", TvIcon.Home),
+    // 影视仓用堆叠图标（Dns）：与找剧的九宫格（Grid）区分，19dp 下仍可辨。
+    RailTab(TvRoutes.TVBOX, "影视仓", TvIcon.Dns),
     RailTab(TvRoutes.DISCOVER, "找剧", TvIcon.Grid),
     RailTab(TvRoutes.MINE, "我的", TvIcon.Person),
 )
 
 /**
- * 左侧导航栏（原型 js/ui/rail.js）：搜索 / 首页 / 找剧 / 我的。
+ * 左侧导航栏（原型 js/ui/rail.js）：搜索 / 首页 / 影视仓 / 找剧 / 我的。
  * 从左边进来时落在当前 Tab。上下移动会切换 Tab，按右键或 OK 回到内容区。
  */
 @Composable

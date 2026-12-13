@@ -13,6 +13,8 @@ sealed interface TvKey {
     data class Move(val direction: Direction) : TvKey
     data object Ok : TvKey
     data object Back : TvKey
+    /** 遥控器菜单键（KEYCODE_MENU）：页面可用于打开当前项的更多操作。 */
+    data object Menu : TvKey
     data object MediaPlayPause : TvKey
     data object MediaFastForward : TvKey
     data object MediaRewind : TvKey
@@ -27,6 +29,7 @@ object TvKeys {
         Key.DirectionRight -> TvKey.Move(TvKey.Direction.Right)
         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> TvKey.Ok
         Key.Back, Key.Escape -> TvKey.Back
+        Key.Menu -> TvKey.Menu
         Key.MediaPlayPause -> TvKey.MediaPlayPause
         Key.MediaFastForward -> TvKey.MediaFastForward
         Key.MediaRewind -> TvKey.MediaRewind
