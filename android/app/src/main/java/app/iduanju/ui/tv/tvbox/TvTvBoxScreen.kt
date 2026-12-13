@@ -52,6 +52,7 @@ import app.iduanju.tvbox.TVBoxRepo
 import app.iduanju.tvbox.TVBoxSiteRef
 import app.iduanju.ui.Routes
 import app.iduanju.ui.theme.IdjThemeColors
+import app.iduanju.ui.tv.TvKey
 import app.iduanju.ui.tv.TvKeys
 import app.iduanju.ui.tv.TvRoutes
 import app.iduanju.ui.tv.components.LocalTvOverlayHost
@@ -87,6 +88,7 @@ private const val ALL = "\u0000全部"
 private const val CAT_ZONE = "tvbox:cats"
 private const val GRID_ZONE = "tvbox:grid"
 private const val HEAD_ZONE = "tvbox:head"
+private const val SITES_KEY = "tvbox:sites"
 private const val GRID_GAP_DP = 14
 private const val MAX_COLUMNS = 7
 private const val MIN_COLUMNS = 3
@@ -239,6 +241,8 @@ private fun TvBoxBody(
         rows.forEach { (site, pane, cat) -> if (!siteReady(selected, pane, cat)) timedOut[site.uid] = true }
     }
 
+    val firstBlockUid = rows.firstOrNull { (_, _, cat) -> selected == ALL || cat != null }?.first?.uid
+    val firstCard = rows.firstNotNullOfOrNull { (_, pane, cat) -> itemsFor(selected, pane, cat).firstOrNull() }
     val loading = rows.any { (_, pane, cat) -> !siteReady(selected, pane, cat) }
     val anyItems = rows.any { (_, pane, cat) -> itemsFor(selected, pane, cat).isNotEmpty() }
     val scroll = TvMemory.stateOf(memory, "grid:$selected") { ScrollState(0) }
@@ -321,6 +325,11 @@ private fun TvBoxBody(
                         },
                         isSelected = id == selected,
                         zone = CAT_ZONE,
+                        // 分类条的上下都走显式目标：垂直空间搜索在这条横向滚动行上找不到它（实测按上/下会跳过分类条）
+                        nav = buildMap {
+                            put(TvKey.Direction.Up, SITES_KEY)
+                            firstCard?.let { put(TvKey.Direction.Down, cardKey(it)) }
+                        },
                     )
                 }
             }
@@ -356,10 +365,14 @@ private fun TvBoxBody(
                                 pane.load(true)
                             }
                             items.isEmpty() -> SiteNoteRow(text = "正在加载「${site.site.name}」…")
-                            else -> items.chunked(columns).forEach { chunk ->
+                            else -> items.chunked(columns).forEachIndexed { rowIndex, chunk ->
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                     chunk.forEach { item ->
-                                        key(item.sid) { TvBoxPoster(item, cardWidth) { openItem(item) } }
+                                        key(item.sid) {
+                                            // 第一块的第一行：上行直接回当前分类胶囊（垂直搜索会跳过分类条）
+                                            val up = if (site.uid == firstBlockUid && rowIndex == 0) chipKey(selected) else null
+                                            TvBoxPoster(item, cardWidth, up) { openItem(item) }
+                                        }
                                     }
                                 }
                             }
@@ -395,7 +408,7 @@ private fun TvBoxHeader(repo: TVBoxRepo, siteCount: Int, loading: Boolean, onlyS
             )
         }
         TvChip(
-            key = "tvbox:sites",
+            key = SITES_KEY,
             label = "$siteCount 个站点 · ${if (loading) "加载中" else "已加载"}",
             onClick = onOpenSites,
             isSelected = onlySite != null,
@@ -496,10 +509,11 @@ private fun NoRepoBlock() {
 
 /** 海报卡（3:4）：右上角清晰度角标、右下角片名；焦点环由 tvFocus 画。 */
 @Composable
-private fun TvBoxPoster(item: VodItem, width: Dp, onClick: () -> Unit) {
+private fun TvBoxPoster(item: VodItem, width: Dp, upKey: String? = null, onClick: () -> Unit) {
     val c = IdjThemeColors
     val shape = RoundedCornerShape(TvDimens.posterRadius)
-    val focus = tvFocus(key = cardKey(item), onClick = onClick, shape = shape, zone = GRID_ZONE)
+    val nav = if (upKey != null) mapOf(TvKey.Direction.Up to upKey) else emptyMap()
+    val focus = tvFocus(key = cardKey(item), onClick = onClick, shape = shape, zone = GRID_ZONE, nav = nav)
     Box(focus.modifier.width(width).aspectRatio(3f / 4f).clip(shape).background(c.elevated).border(1.dp, c.cardBorder, shape)) {
         var unavailable by remember(item.cover) { mutableStateOf(false) }
         if (item.cover.isBlank() || unavailable) {
