@@ -117,6 +117,12 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                 onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(showAdult: v)),
               ),
               _SettingSwitchRow(
+                title: '启用 Telegram 频道标签',
+                subtitle: '在左侧导航栏显示 Telegram 频道动态入口（支持公开频道、TG API 原画大视频与内置看图）',
+                value: ctrl.settings.enableTelegram,
+                onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(enableTelegram: v)),
+              ),
+              _SettingSwitchRow(
                 title: '启用 TVBox / 直播标签',
                 subtitle: '默认关闭，开启后在左侧导航栏显示 TVBox 直播与采集站入口',
                 value: ctrl.settings.enableTvbox,
@@ -231,7 +237,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                     const SizedBox(height: 8),
                     Builder(
                       builder: (_) {
-                        const ratios = [0.24, 0.34, 0.50, 0.72];
+                        const ratios = [0.25, 0.34, 0.50, 0.75, 1.00];
                         int bestIdx = 0;
                         double bestDiff = 99;
                         for (int i = 0; i < ratios.length; i++) {
@@ -242,11 +248,103 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                           }
                         }
                         return YMSegmentedTabs(
-                          labels: const ['1/4 屏', '1/3 屏', '半屏', '3/4 屏'],
+                          labels: const ['1/4 屏', '1/3 屏', '半屏', '3/4 屏', '全屏'],
                           selectedIndex: bestIdx,
                           onChanged: (i) => ctrl.updateSettings(ctrl.settings.copyWith(danmakuTopRatio: ratios[i])),
                         );
                       },
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '默认弹幕字号',
+                          style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          '${ctrl.settings.danmakuFontSize.round()} px',
+                          style: IdjFonts.monoStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: ctrl.settings.danmakuFontSize.clamp(kDanmakuMinFontSize, kDanmakuMaxFontSize),
+                      min: kDanmakuMinFontSize,
+                      max: kDanmakuMaxFontSize,
+                      divisions: 40,
+                      activeColor: c.accent,
+                      onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(danmakuFontSize: v.roundToDouble())),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: kDanmakuFontPresets.map((p) {
+                        final on = (ctrl.settings.danmakuFontSize - p.size).abs() < 1.5;
+                        return YMControlSurface(
+                          radius: 999,
+                          height: 28,
+                          focused: on,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          onTap: () => ctrl.updateSettings(ctrl.settings.copyWith(danmakuFontSize: p.size)),
+                          child: Center(
+                            child: Text(
+                              '${p.label} ${p.size.round()}px',
+                              style: TextStyle(
+                                color: on ? c.accent : c.secondary,
+                                fontSize: 12,
+                                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '默认弹幕速度',
+                          style: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          danmakuSpeedLabel(ctrl.settings.danmakuSpeed),
+                          style: IdjFonts.monoStyle(color: c.accent, fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: ctrl.settings.danmakuSpeed.clamp(kDanmakuMinSpeed, kDanmakuMaxSpeed),
+                      min: kDanmakuMinSpeed,
+                      max: kDanmakuMaxSpeed,
+                      divisions: 30,
+                      activeColor: c.accent,
+                      onChanged: (v) => ctrl.updateSettings(ctrl.settings.copyWith(danmakuSpeed: (v * 20).round() / 20.0)),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: kDanmakuSpeedPresets.map((p) {
+                        final on = (ctrl.settings.danmakuSpeed - p.speed).abs() < 0.06;
+                        return YMControlSurface(
+                          radius: 999,
+                          height: 28,
+                          focused: on,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          onTap: () => ctrl.updateSettings(ctrl.settings.copyWith(danmakuSpeed: p.speed)),
+                          child: Center(
+                            child: Text(
+                              '${p.label} ${p.speed.toStringAsFixed(2)}×',
+                              style: TextStyle(
+                                color: on ? c.accent : c.secondary,
+                                fontSize: 12,
+                                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -514,7 +612,8 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
               const SizedBox(height: 24),
               YMDoodleSectionHeader(
                 title: Platform.isWindows ? '软件更新与版本' : '版本列表',
-                note: 'v${ctrl.appVersion} · ${Platform.isMacOS ? "macOS" : (Platform.isWindows ? "Windows" : "Linux")}',
+                note:
+                    'v${ctrl.appVersion} · ${Platform.isMacOS ? "macOS" : (Platform.isWindows ? "Windows" : "Linux")}',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -738,10 +837,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
             icon: Icons.network_check_rounded,
             height: 32,
             padding: const EdgeInsets.symmetric(horizontal: 14),
-            onPressed: () => ctrl.testNetworkProxy(
-              mode: effectiveMode,
-              url: _proxyUrlCtrl.text.trim(),
-            ),
+            onPressed: () => ctrl.testNetworkProxy(mode: effectiveMode, url: _proxyUrlCtrl.text.trim()),
           ),
         ),
         const SizedBox(height: 10),
@@ -777,10 +873,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                       _draftProxyMode = 'manual';
                       _proxyUrlCtrl.text = 'http://127.0.0.1:7890';
                     });
-                    final err = await ctrl.setNetworkProxy(
-                      mode: 'manual',
-                      url: _proxyUrlCtrl.text,
-                    );
+                    final err = await ctrl.setNetworkProxy(mode: 'manual', url: _proxyUrlCtrl.text);
                     if (err != null) {
                       ctrl.showToast(err);
                     } else {
@@ -792,10 +885,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                     return;
                   }
                   _rebuild(() => _draftProxyMode = targetMode);
-                  final err = await ctrl.setNetworkProxy(
-                    mode: targetMode,
-                    url: _proxyUrlCtrl.text,
-                  );
+                  final err = await ctrl.setNetworkProxy(mode: targetMode, url: _proxyUrlCtrl.text);
                   if (err != null) {
                     ctrl.showToast(err);
                   } else {
@@ -825,10 +915,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                       height: 38,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       onPressed: () async {
-                        final err = await ctrl.setNetworkProxy(
-                          mode: 'manual',
-                          url: _proxyUrlCtrl.text,
-                        );
+                        final err = await ctrl.setNetworkProxy(mode: 'manual', url: _proxyUrlCtrl.text);
                         if (err != null) {
                           ctrl.showToast(err);
                         } else {
@@ -855,15 +942,11 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                       YMControlSurface(
                         radius: 999,
                         height: 26,
-                        focused: ctrl.settings.proxyMode == 'manual' &&
-                            ctrl.settings.proxyUrl == preset.$2,
+                        focused: ctrl.settings.proxyMode == 'manual' && ctrl.settings.proxyUrl == preset.$2,
                         padding: const EdgeInsets.symmetric(horizontal: 10),
                         onTap: () async {
                           _proxyUrlCtrl.text = preset.$2;
-                          final err = await ctrl.setNetworkProxy(
-                            mode: 'manual',
-                            url: preset.$2,
-                          );
+                          final err = await ctrl.setNetworkProxy(mode: 'manual', url: preset.$2);
                           if (err != null) {
                             ctrl.showToast(err);
                           } else {
@@ -878,8 +961,7 @@ extension _PluginsScreenSettingsExt on _PluginsScreenState {
                           child: Text(
                             preset.$1,
                             style: TextStyle(
-                              color: ctrl.settings.proxyMode == 'manual' &&
-                                      ctrl.settings.proxyUrl == preset.$2
+                              color: ctrl.settings.proxyMode == 'manual' && ctrl.settings.proxyUrl == preset.$2
                                   ? c.accent
                                   : c.secondary,
                               fontSize: 11.5,
