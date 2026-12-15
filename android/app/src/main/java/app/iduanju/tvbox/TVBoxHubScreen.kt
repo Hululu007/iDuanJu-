@@ -417,7 +417,9 @@ private fun PosterGrid(state: LazyGridState, items: List<VodItem>, landscape: Bo
     ) {
         header()
         itemsIndexed(items, key = { i, it -> "${it.uid}|${it.id}|$i" }, contentType = { _, _ -> "poster" }) { _, item -> PosterCell(item, landscape, label?.invoke(item), open) }
-        item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
+        // Use a distinct key when empty so Compose's LazyGridScrollPosition does not anchor to "footer"
+        // at index 0 and jump to the bottom of the grid when the first page of items arrives.
+        item(key = if (items.isEmpty()) "footer-empty" else "footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
     }
 }
 
@@ -632,7 +634,7 @@ private fun LiveSection(pane: LivePane, live: TVBoxLiveRef, onPlay: (String, Int
                     }
                 }
             }
-            item(key = "footer") {
+            item(key = if (shown.isEmpty()) "footer-empty" else "footer") {
                 ListStatus(pane.loading && shown.isEmpty(), shown.isEmpty(), pane.error?.takeIf { shown.isEmpty() || pane.data == null }, if (pane.group == LivePane.FAVORITES && query.isBlank()) "还没有收藏的频道" else "没有频道", { pane.load(true) }, onImportLocal = onImportLocal)
             }
         }
