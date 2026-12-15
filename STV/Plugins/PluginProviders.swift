@@ -62,6 +62,19 @@ enum PluginMedia {
         return URLSession(configuration: c)
     }()
 
+    static let directSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 20
+        c.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "HTTPProxy": "", "HTTPSProxy": "", "SOCKSProxy": "",
+        ]
+        return URLSession(configuration: c)
+    }()
+
     /// Final image bytes (transform applied).
     static func load(_ ref: String) async throws -> Data {
         guard let r = parse(ref) else { throw ProviderError.invalid("图片地址无效") }
@@ -103,10 +116,11 @@ enum PluginMedia {
             for (k, v) in HTTPCookie.requestHeaderFields(with: cs) { req.setValue(v, forHTTPHeaderField: k) }
             var lastError: Error?
             var fetched: Data?
+            let activeSession = rec.manifest.prefersDirect ? directSession : session
             for attempt in 0..<3 {
                 let guardD = RedirectGuard(policy: policy)
                 do {
-                    let (d, resp) = try await session.data(for: req, delegate: guardD)
+                    let (d, resp) = try await activeSession.data(for: req, delegate: guardD)
                     if let b = guardD.blocked { throw ProviderError.invalid("图片跳转到未授权域名 \(b)") }
                     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                     guard (200..<300).contains(code), !d.isEmpty else {
@@ -347,12 +361,53 @@ struct JSComicProvider: MangaProvider {
         let author = PluginOut.s(o["author"], max: 80)
         if !author.isEmpty { item.author = author }
         guard !ContentFilter.isBlocked([item.title] + item.tags) else { throw ProviderError.unsupported("该内容已被过滤") }
-        let chapters = ((o["chapters"] as? [[String: Any]]) ?? []).prefix(5000).enumerated().compactMap { i, c -> MangaChapter? in
+        let rawChapters: [(id: String, title: String)] = ((o["chapters"] as? [[String: Any]]) ?? []).prefix(5000).enumerated().compactMap { i, c in
             let id = PluginOut.s(c["id"]), name = PluginOut.s(c["name"], max: 120)
-            return id.isEmpty ? nil : MangaChapter(chapterId: id, title: name.isEmpty ? "第\(i + 1)话" : name, index: i)
-        }.enumerated().map { MangaChapter(chapterId: $0.element.chapterId, title: $0.element.title, index: $0.offset) }
+            return id.isEmpty ? nil : (id, name.isEmpty ? "第\(i + 1)话" : name)
+        }
+        let orderedChapters = Self.normalizeChapterOrder(rawChapters)
+        let chapters = orderedChapters.enumerated().map {
+            MangaChapter(chapterId: $0.element.id, title: $0.element.title, index: $0.offset)
+        }
         let status = (o["status"] as? String) == "completed" ? "已完结" : (o["status"] as? String) == "ongoing" ? "连载中" : ""
         return MangaDetail(item: item, desc: PluginOut.s(o["desc"], max: 4000), status: status, chapters: chapters)
+    }
+
+    /// Many comic plugins return chapters newest-first (e.g. 120, 119, ..., 1).
+    /// Normalize to chronological order (oldest-first) so "previous chapter" is always `index - 1`
+    /// and "next chapter" is always `index + 1`.
+    private static func normalizeChapterOrder(_ list: [(id: String, title: String)]) -> [(id: String, title: String)] {
+        guard list.count >= 2 else { return list }
+        let nums = list.compactMap { extractChapterNumber($0.title) }
+        guard nums.count >= 2, let first = nums.first, let last = nums.last, first > last else { return list }
+        var dec = 0, inc = 0
+        for i in 1..<nums.count {
+            if nums[i] < nums[i - 1] { dec += 1 }
+            else if nums[i] > nums[i - 1] { inc += 1 }
+        }
+        return dec > inc ? Array(list.reversed()) : list
+    }
+
+    private static func extractChapterNumber(_ title: String) -> Double? {
+        let patterns = [
+            "第\\s*(\\d+(?:\\.\\d+)?)",
+            "(?:ch(?:apter)?|ep(?:isode)?|vol)\\.?\\s*(\\d+(?:\\.\\d+)?)",
+            "(\\d+(?:\\.\\d+)?)\\s*[话話章回卷集]",
+            "^\\s*(\\d+(?:\\.\\d+)?)\\b",
+        ]
+        let ns = title as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        for pat in patterns {
+            if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),
+               let m = rx.firstMatch(in: title, range: range),
+               m.numberOfRanges > 1 {
+                let r = m.range(at: 1)
+                if r.location != NSNotFound, let v = Double(ns.substring(with: r)) {
+                    return v
+                }
+            }
+        }
+        return nil
     }
 
     func pages(_ m: MangaItem, _ c: MangaChapter) async throws -> [String] {
@@ -626,6 +681,7 @@ struct JSVideoProvider: SiteProvider {
             tags: tags,
             favoriteCount: (o["favoriteCount"] as? NSNumber)?.intValue ?? 0,
             episodeLabel: epLabel.isEmpty ? (eps.count > 1 ? "共\(eps.count)集" : "长视频") : epLabel,
+            releaseTime: (o["releaseTime"] as? NSNumber)?.intValue ?? 0,
             lines: playLines.count > 1 ? playLines : []
         )
         det.rating = (o["rating"] as? NSNumber)?.doubleValue ?? 0
@@ -634,6 +690,14 @@ struct JSVideoProvider: SiteProvider {
         det.blocks = await parseDetailBlocks(o["blocks"])
         if PluginOut.s(o["mode"], max: 20).lowercased() == "list" {
             det.nestedItems = PluginOut.unique(((o["items"] as? [[String: Any]]) ?? []).prefix(120).compactMap(series)) { $0.id }
+            if !det.nestedItems.isEmpty {
+                if det.cover.isEmpty, let firstCover = det.nestedItems.first(where: { !$0.cover.isEmpty })?.cover {
+                    det.cover = firstCover
+                }
+                if epLabel.isEmpty {
+                    det.episodeLabel = "共 \(det.nestedItems.count) 部作品"
+                }
+            }
         }
         return det
     }
@@ -673,7 +737,8 @@ struct JSVideoProvider: SiteProvider {
                 if let caption, ContentFilter.isBlocked([caption]) { continue }
                 let ref = PluginMedia.ref(plugin: pluginID, url: u, headers: PluginOut.headers(item["headers"]), transform: PluginOut.transform(item["transform"]))
                 out.append(HGDetailBlock(id: "b\(idx)", kind: .image(url: ref, caption: caption)))
-            case "video":
+            case "video", "audio":
+                let isAudio = kind == "audio"
                 let u = PluginOut.url(item["url"])
                 guard let url = URL(string: u), let host = url.host?.lowercased(), url.scheme == "https",
                       url.user == nil, url.password == nil, (url.port == nil || url.port == 443),
@@ -683,7 +748,7 @@ struct JSVideoProvider: SiteProvider {
                     if blocked { continue }
                 }
                 let fmtRaw = PluginOut.s(item["format"], max: 16).lowercased()
-                let fmt = fmtRaw.isEmpty ? (u.lowercased().contains(".m3u8") ? "hls" : "mp4") : fmtRaw
+                let fmt = fmtRaw.isEmpty ? (u.lowercased().contains(".m3u8") ? "hls" : (isAudio ? "mp3" : "mp4")) : fmtRaw
                 let posterRaw = PluginOut.url(item["poster"])
                 let poster: String? = {
                     guard !posterRaw.isEmpty, let pu = URL(string: posterRaw), let ph = pu.host,
@@ -696,7 +761,11 @@ struct JSVideoProvider: SiteProvider {
                 if hdrs["User-Agent"] == nil { hdrs["User-Agent"] = rec?.learnedUA ?? PluginHostContext.defaultUA }
                 let caption = PluginOut.s(item["caption"], max: 300).nilIfEmpty
                 if let caption, ContentFilter.isBlocked([caption]) { continue }
-                out.append(HGDetailBlock(id: "b\(idx)", kind: .video(url: u, format: fmt, poster: poster, headers: hdrs, caption: caption)))
+                if isAudio {
+                    out.append(HGDetailBlock(id: "b\(idx)", kind: .audio(url: u, format: fmt, poster: poster, headers: hdrs, caption: caption)))
+                } else {
+                    out.append(HGDetailBlock(id: "b\(idx)", kind: .video(url: u, format: fmt, poster: poster, headers: hdrs, caption: caption)))
+                }
             default:
                 continue
             }

@@ -85,6 +85,7 @@ targets:
           # iOS then ignores NSAllowsArbitraryLoads. Arbitrary loads already include the local proxy.)
           NSAllowsArbitraryLoads: true
         UILaunchScreen: {}
+        UIRequiresFullScreen: false
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes:
