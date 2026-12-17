@@ -638,20 +638,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                 EpisodeRows(
                     episodes = eps,
                     range = cells.filter { it in eps.indices },
-                    columns = when {
-                        !textual -> drawerCols
-                        EpisodeNames.veryLongTitles(eps) -> 1
-                        EpisodeNames.longTitles(eps) -> 2
-                        else -> textColumns(drawerCols)
-                    },
+                    columns = if (textual) textColumns(drawerCols) else drawerCols,
                     current = resume?.episodeIndex,
                     textual = textual,
-                    maxLines = when {
-                        !textual -> 1
-                        EpisodeNames.veryLongTitles(eps) -> 4
-                        EpisodeNames.longTitles(eps) -> 3
-                        else -> 2
-                    },
                 ) { idx ->
                     episodeDrawerOpen = false
                     play(activeSid, eps[idx].ep)
@@ -2035,22 +2024,7 @@ private fun EpisodeSection(
     if (eps.size <= 1 && d.lines.size <= 1) return
 
     val textual = remember(eps) { !sid.all { it.isDigit() } && EpisodeNames.textual(eps) }
-    val longTitles = remember(eps) { EpisodeNames.longTitles(eps) }
-    val veryLongTitles = remember(eps) { EpisodeNames.veryLongTitles(eps) }
-    // Sources that put a file name in the episode title (饭太硬/玩偶「[15.21GB] 【极限2026】…」) get wider
-    // cells instead of being cut to "【极限2026…" — 1 column for file names, 2 for long titles, 3 otherwise.
-    val displayCols = when {
-        !textual -> epCols
-        veryLongTitles -> 1
-        longTitles -> 2
-        else -> textColumns(epCols)
-    }
-    val cellLines = when {
-        !textual -> 1
-        veryLongTitles -> 4
-        longTitles -> 3
-        else -> 2
-    }
+    val displayCols = if (textual) textColumns(epCols) else epCols
     val previewCap = displayCols * 2
     val usePreviewDrawer = eps.size > previewCap
     val totalCount = if (textual) eps.size else maxOf(if (d.lines.size > 1) 0 else d.totalEps, eps.size)
@@ -2087,7 +2061,6 @@ private fun EpisodeSection(
             columns = displayCols,
             current = resume?.episodeIndex,
             textual = textual,
-            maxLines = cellLines,
             modifier = Modifier.padding(horizontal = inset).padding(top = 10.dp),
         ) { i -> onPlay(sid, eps[i].ep) }
     }

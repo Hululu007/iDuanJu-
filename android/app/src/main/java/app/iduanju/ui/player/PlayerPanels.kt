@@ -229,26 +229,10 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
         },
     ) { list ->
         val grid = rememberLazyGridState(initialFirstVisibleItemIndex = list.indexOf(current).coerceAtLeast(0))
-        // Episode titles from file-name sources (玩偶「[15.21GB] 【极限2026】…」) need wider cells than 96 dp.
-        val veryLong = EpisodeNames.veryLongTitles(eps)
-        val long = EpisodeNames.longTitles(eps)
-        val cellWidth = when {
-            !textual -> 52.dp
-            veryLong -> 220.dp
-            long -> 140.dp
-            else -> 96.dp
-        }
-        val cellLines = when {
-            !textual -> 1
-            veryLong -> 4
-            long -> 3
-            else -> 2
-        }
-        LazyVerticalGrid(GridCells.Adaptive(cellWidth), Modifier.fillMaxWidth().padding(top = 12.dp), state = grid,
+        LazyVerticalGrid(if (textual) GridCells.Adaptive(96.dp) else GridCells.Adaptive(52.dp), Modifier.fillMaxWidth().padding(top = 12.dp), state = grid,
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(list, key = { it }) { i ->
                 val ep = eps.getOrNull(i) ?: return@items
-                // 我们的超长集名分栏（maxLines = cellLines）与上游 1.0.11 的重排动画（animateItem）合并保留。
                 EpisodeCell(
                     EpisodeNames.cell(ep, textual),
                     i == current,
@@ -258,7 +242,6 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
                     textual,
                     IdjDarkColors,
                     label = EpisodeNames.full(ep),
-                    maxLines = cellLines,
                 ) { onPick(i) }
             }
         }
