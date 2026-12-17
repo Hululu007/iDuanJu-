@@ -4,6 +4,11 @@ import app.iduanju.core.plugin.PluginException
 import app.iduanju.core.plugin.PluginHost
 import app.iduanju.core.plugin.PluginManifest
 import app.iduanju.core.plugin.VerifyResult
+import app.iduanju.core.plugin.SiteSessions
+import app.iduanju.core.plugin.VerifyPromptGate
+import app.iduanju.core.plugin.CookiePool
+import org.junit.Before
+import org.junit.After
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -16,6 +21,16 @@ class PluginCloudflareTest {
         "permissions":{"http":["*.example.com"],"cloudflare":false},
         "capabilities":["home","detail","play"]
     }"""
+
+    // 本仓的 CF 状态（验证窗口 / 失败预算 / cookie 池）是进程级静态的；每个用例之间清一次，
+    // 否则同一 host（www.example.com）会被上一个用例留下的「刚验证过」窗口挡住。
+    @Before fun resetCfState() {
+        SiteSessions.clear(); VerifyPromptGate.resetAll(); CookiePool.detach()
+    }
+
+    @After fun clearCfState() {
+        SiteSessions.clear(); VerifyPromptGate.resetAll(); CookiePool.detach()
+    }
 
     private fun createHost(manifestJson: String = manifestWithoutCfFlag): PluginHost {
         val m = PluginManifest.decode(manifestJson)
