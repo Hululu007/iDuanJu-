@@ -15,11 +15,35 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
   int _selectedGroup = 0;
   static const int _groupSize = 30;
   MediaDetail? _retainedDetail;
+  String? _lastDetailSid;
+  final ScrollController _rightScrollCtrl = ScrollController();
 
   @override
   void initState() {
     super.initState();
     _retainedDetail = widget.ctrl.inspectingDetail ?? widget.initialDetail;
+    _lastDetailSid = _retainedDetail?.sid;
+    _rightScrollCtrl.addListener(_onRightScroll);
+  }
+
+  @override
+  void dispose() {
+    _rightScrollCtrl.removeListener(_onRightScroll);
+    _rightScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onRightScroll() {
+    if (!_rightScrollCtrl.hasClients) return;
+    final pos = _rightScrollCtrl.position;
+    if (pos.maxScrollExtent <= 0) return;
+    if (pos.pixels >= pos.maxScrollExtent - 420) {
+      final ctrl = widget.ctrl;
+      final d = ctrl.inspectingDetail;
+      if (d != null && d.nestedHasMore && !ctrl.loadingDetailMore && ctrl.detailMoreError == null) {
+        ctrl.loadMoreDetailNested();
+      }
+    }
   }
 
   @override
@@ -37,6 +61,19 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
     if (liveDetail != null) _retainedDetail = liveDetail;
     final detail = liveDetail ?? widget.initialDetail ?? _retainedDetail;
     if (detail == null) return const SizedBox.shrink();
+    if (_lastDetailSid != detail.sid) {
+      final hadPrev = _lastDetailSid != null;
+      _lastDetailSid = detail.sid;
+      if (hadPrev) {
+        _selectedLine = 0;
+        _selectedGroup = 0;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _rightScrollCtrl.hasClients) {
+            _rightScrollCtrl.jumpTo(0);
+          }
+        });
+      }
+    }
 
     final lines = detail.lines;
     final safeLine = _selectedLine < lines.length ? _selectedLine : 0;
@@ -53,21 +90,26 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // Diffused full-bleed ambient poster aura
+          // Diffused full-bleed ambient poster aura (downsampled 160px + RepaintBoundary)
           if (detail.cover.isNotEmpty)
             Positioned(
               top: 0,
               left: 0,
               right: 0,
               height: 460,
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 52, sigmaY: 52),
-                child: Opacity(
-                  opacity: ctrl.settings.darkMode ? 0.24 : 0.14,
-                  child: Image.network(
-                    detail.cover,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              child: RepaintBoundary(
+                child: ImageFiltered(
+                  imageFilter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Opacity(
+                    opacity: c.dark ? 0.24 : 0.14,
+                    child: Image.network(
+                      detail.cover,
+                      cacheWidth: 160,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.low,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
                   ),
                 ),
               ),
@@ -147,6 +189,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                                   child: detail.cover.isNotEmpty
                                       ? Image.network(
                                           detail.cover,
+                                          cacheWidth: (310 * MediaQuery.devicePixelRatioOf(context)).round(),
                                           fit: BoxFit.cover,
                                           gaplessPlayback: true,
                                           errorBuilder: (_, _, _) => Container(color: c.surface),
@@ -341,6 +384,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                       // Right 58% Scrollable Metadata, Cast, Seasons & Episode Matrix
                       Expanded(
                         child: ListView(
+                          controller: _rightScrollCtrl,
                           padding: const EdgeInsets.only(bottom: 72),
                           children: [
                             Row(
@@ -387,7 +431,10 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                                   height: 32,
                                   padding: const EdgeInsets.symmetric(horizontal: 12),
                                   tooltip: '搜索同名/同系列剧集',
-                                  onTap: () => ctrl.openSearch(detail.title, pluginId: detail.pluginId),
+                                  onTap: () => ctrl.openSearch(
+                                    SeasonParser.baseTitle(detail.title),
+                                    pluginId: detail.pluginId,
+                                  ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -428,7 +475,7 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                             ],
                             if (detail.nestedItems.isNotEmpty) ...[
                               const SizedBox(height: 18),
-                              _RichNestedListSection(items: detail.nestedItems, ctrl: ctrl),
+                              _RichNestedListSection(detail: detail, ctrl: ctrl),
                             ] else if (detail.blocks.isNotEmpty) ...[
                               const SizedBox(height: 18),
                               _RichDetailBlocksSection(detail: detail, ctrl: ctrl),
@@ -441,31 +488,148 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                               Text('详情加载异常：${ctrl.detailError}', style: TextStyle(color: c.danger, fontSize: 13)),
                             ],
 
-                            // Multi-Season Switcher
+                            // Multi-Season Poster Shelf (`同系列剧集 · 共 N 季`)
                             if (detail.seasons.length > 1) ...[
                               const SizedBox(height: 24),
-                              const YMDoodleSectionHeader(title: '系列与多季'),
-                              const SizedBox(height: 12),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: detail.seasons.map((s) {
-                                  final isCurrent = s.id == detail.id;
-                                  return YMControlSurface(
-                                    radius: 999,
-                                    focused: isCurrent,
-                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                    onTap: isCurrent ? null : () => ctrl.openDetail(s),
-                                    child: Text(
-                                      s.title,
-                                      style: TextStyle(
-                                        color: isCurrent ? c.accent : c.text,
-                                        fontSize: 13,
-                                        fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                              Builder(
+                                builder: (shelfCtx) {
+                                  final sortedSeasons = SeasonParser.sorted(detail.seasons);
+                                  final dpr = MediaQuery.devicePixelRatioOf(shelfCtx);
+                                  final thumbCacheW = (108 * dpr).round();
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      YMDoodleSectionHeader(
+                                        title: '同系列剧集',
+                                        note: '共 ${sortedSeasons.length} 季',
                                       ),
-                                    ),
+                                      const SizedBox(height: 12),
+                                      HorizontalWheelScrollView(
+                                        height: 196,
+                                        arrowTopOffset: 62,
+                                        child: Row(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: List.generate(sortedSeasons.length, (i) {
+                                            final s = sortedSeasons[i];
+                                            final isCurrent = s.id == detail.id;
+                                            final seasonLabel = SeasonParser.label(s, sortedSeasons) ?? '第${i + 1}季';
+                                            final epPart = (s.episodeCount != null && s.episodeCount! > 0)
+                                                ? '${s.episodeCount}集'
+                                                : (s.remarks.isNotEmpty ? s.remarks : '');
+                                            final sublabel = epPart.isNotEmpty ? '$seasonLabel · $epPart' : seasonLabel;
+                                            return Padding(
+                                              padding: EdgeInsets.only(right: i < sortedSeasons.length - 1 ? 14 : 0),
+                                              child: MouseRegion(
+                                                cursor: isCurrent ? SystemMouseCursors.basic : SystemMouseCursors.click,
+                                                child: GestureDetector(
+                                                  onTap: isCurrent ? null : () => ctrl.openDetail(s),
+                                                  child: SizedBox(
+                                                    width: 108,
+                                                    child: Column(
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: [
+                                                        Container(
+                                                          width: 108,
+                                                          height: 144,
+                                                          decoration: BoxDecoration(
+                                                            borderRadius: BorderRadius.circular(12),
+                                                            border: Border.all(
+                                                              color: isCurrent ? c.accent : c.hairline,
+                                                              width: isCurrent ? 2.2 : 1.0,
+                                                            ),
+                                                          ),
+                                                          child: ClipRRect(
+                                                            borderRadius: BorderRadius.circular(10),
+                                                            child: Stack(
+                                                              fit: StackFit.expand,
+                                                              children: [
+                                                                s.cover.isNotEmpty
+                                                                    ? Image.network(
+                                                                        s.cover,
+                                                                        cacheWidth: thumbCacheW,
+                                                                        fit: BoxFit.cover,
+                                                                        gaplessPlayback: true,
+                                                                        errorBuilder: (_, _, _) => Container(
+                                                                          color: c.surface,
+                                                                          alignment: Alignment.center,
+                                                                          child: Icon(
+                                                                            Icons.movie_outlined,
+                                                                            color: c.tertiary,
+                                                                            size: 26,
+                                                                          ),
+                                                                        ),
+                                                                      )
+                                                                    : Container(
+                                                                        color: c.surface,
+                                                                        alignment: Alignment.center,
+                                                                        child: Icon(
+                                                                          Icons.movie_outlined,
+                                                                          color: c.tertiary,
+                                                                          size: 26,
+                                                                        ),
+                                                                      ),
+                                                                if (isCurrent)
+                                                                  Positioned(
+                                                                    top: 6,
+                                                                    left: 6,
+                                                                    child: Container(
+                                                                      padding: const EdgeInsets.symmetric(
+                                                                        horizontal: 6,
+                                                                        vertical: 2,
+                                                                      ),
+                                                                      decoration: BoxDecoration(
+                                                                        color: c.accent,
+                                                                        borderRadius: BorderRadius.circular(6),
+                                                                      ),
+                                                                      child: Text(
+                                                                        '当前',
+                                                                        style: TextStyle(
+                                                                          color: c.onAccent,
+                                                                          fontSize: 10,
+                                                                          fontWeight: FontWeight.w800,
+                                                                        ),
+                                                                      ),
+                                                                    ),
+                                                                  ),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(height: 6),
+                                                        Text(
+                                                          s.title,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            color: isCurrent ? c.accent : c.text,
+                                                            fontSize: 12.5,
+                                                            fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(height: 2),
+                                                        Text(
+                                                          sublabel,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            color: isCurrent
+                                                                ? c.accent.withValues(alpha: 0.85)
+                                                                : c.secondary,
+                                                            fontSize: 11,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          }),
+                                        ),
+                                      ),
+                                    ],
                                   );
-                                }).toList(),
+                                },
                               ),
                             ],
 
@@ -525,7 +689,9 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
                                                         child: actor.avatar.isNotEmpty
                                                             ? Image.network(
                                                                 actor.avatar,
+                                                                cacheWidth: (64 * MediaQuery.devicePixelRatioOf(context)).round(),
                                                                 fit: BoxFit.cover,
+                                                                gaplessPlayback: true,
                                                                 errorBuilder: (_, _, _) => _AvatarInitial(actor.name),
                                                               )
                                                             : _AvatarInitial(actor.name),
@@ -697,10 +863,10 @@ class _DramaDetailScreenState extends State<DramaDetailScreen> {
 }
 
 class _RichNestedListSection extends StatefulWidget {
-  final List<MediaItem> items;
+  final MediaDetail detail;
   final AppController ctrl;
 
-  const _RichNestedListSection({required this.items, required this.ctrl});
+  const _RichNestedListSection({required this.detail, required this.ctrl});
 
   @override
   State<_RichNestedListSection> createState() => _RichNestedListSectionState();
@@ -710,7 +876,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
   bool _gridMode = true;
 
   bool get _prefersLandscape {
-    final sample = widget.items.take(8).toList();
+    final sample = widget.detail.nestedItems.take(8).toList();
     final wide = sample.where((x) => x.orientation == 'landscape').length;
     return wide >= ((sample.length + 1) ~/ 2).clamp(1, 8);
   }
@@ -718,7 +884,12 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
   @override
   Widget build(BuildContext context) {
     final c = context.idj;
-    final items = widget.items;
+    final items = widget.detail.nestedItems;
+    final total = widget.detail.nestedTotal > items.length ? widget.detail.nestedTotal : items.length;
+    final hasMore = widget.detail.nestedHasMore;
+    final badgeText = (hasMore && total > items.length)
+        ? '已加载 ${items.length} / 共 $total 部'
+        : '共 $total 部';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -729,7 +900,7 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
               decoration: BoxDecoration(color: c.surface, borderRadius: BorderRadius.circular(999)),
-              child: Text('共 ${items.length} 部', style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
+              child: Text(badgeText, style: TextStyle(color: c.secondary, fontSize: 12, fontWeight: FontWeight.w600)),
             ),
             const Spacer(),
             YMControlSurface(
@@ -782,7 +953,9 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
                                   if (item.cover.isNotEmpty)
                                     Image.network(
                                       item.cover,
+                                      cacheWidth: (240 * MediaQuery.devicePixelRatioOf(context)).round(),
                                       fit: BoxFit.cover,
+                                      gaplessPlayback: true,
                                       errorBuilder: (_, _, _) => Container(color: c.surface),
                                     )
                                   else
@@ -841,7 +1014,9 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
                           item.cover,
                           width: 136,
                           height: 80,
+                          cacheWidth: (136 * MediaQuery.devicePixelRatioOf(context)).round(),
                           fit: BoxFit.cover,
+                          gaplessPlayback: true,
                           errorBuilder: (_, _, _) => Container(width: 136, height: 80, color: c.surface),
                         ),
                       ),
@@ -874,6 +1049,72 @@ class _RichNestedListSectionState extends State<_RichNestedListSection> {
               ),
             );
           }),
+        if (widget.ctrl.loadingDetailMore) ...[
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const YMCrayonWave(active: true, width: 22, height: 10),
+              const SizedBox(width: 10),
+              Text('正在加载更多…', style: TextStyle(color: c.secondary, fontSize: 12.5, fontWeight: FontWeight.w600)),
+            ],
+          ),
+        ] else if (widget.ctrl.detailMoreError != null && hasMore) ...[
+          const SizedBox(height: 14),
+          Center(
+            child: Column(
+              children: [
+                Text(
+                  widget.ctrl.detailMoreError!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.danger, fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                YMControlSurface(
+                  radius: 999,
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  onTap: widget.ctrl.loadMoreDetailNested,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.refresh_rounded, size: 15, color: c.accent),
+                      const SizedBox(width: 6),
+                      Text('重试加载更多', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else if (hasMore) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: YMControlSurface(
+              radius: 999,
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              onTap: widget.ctrl.loadMoreDetailNested,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.expand_more_rounded, size: 16, color: c.accent),
+                  const SizedBox(width: 4),
+                  Text('加载更多', style: TextStyle(color: c.text, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ),
+        ] else if (items.length > 24) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: Text(
+              '已加载全部 $total 部',
+              style: TextStyle(color: c.secondary.withValues(alpha: 0.72), fontSize: 12),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -991,7 +1232,9 @@ class _RichDetailBlocksSectionState extends State<_RichDetailBlocksSection> {
                         color: c.surface,
                         child: Image.network(
                           u,
+                          cacheWidth: (720 * MediaQuery.devicePixelRatioOf(context)).round(),
                           fit: BoxFit.contain,
+                          gaplessPlayback: true,
                           errorBuilder: (_, _, _) => SizedBox(
                             height: 180,
                             child: Center(child: Icon(Icons.broken_image_outlined, color: c.tertiary, size: 28)),
@@ -1240,7 +1483,13 @@ class _InlineBlockVideoPlayerState extends State<_InlineBlockVideoPlayer> {
                         fit: StackFit.expand,
                         children: [
                           if (poster.isNotEmpty)
-                            Image.network(poster, fit: BoxFit.cover, errorBuilder: (_, _, _) => Container(color: c.surface))
+                            Image.network(
+                              poster,
+                              cacheWidth: (480 * MediaQuery.devicePixelRatioOf(context)).round(),
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, _, _) => Container(color: c.surface),
+                            )
                           else
                             Container(color: c.surface),
                           Container(color: Colors.black.withValues(alpha: 0.30)),

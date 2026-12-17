@@ -55,6 +55,29 @@ object SiteVerifyHost {
     var pending by mutableStateOf<Pending?>(null)
         private set
 
+    /**
+     * Upstream API (1.0.36): forget the retry cooldown so a retry button can ask again immediately.
+     * Mapped to our two gates: the prompt window ([VerifyPromptGate]) and the failure budget ([SiteSessions] health).
+     */
+    fun clearCooldown(host: String? = null) {
+        if (host.isNullOrBlank()) {
+            runCatching { app.iduanju.core.plugin.VerifyPromptGate.resetAll() }
+            runCatching { app.iduanju.core.plugin.SiteSessions.clearAllHealth() }
+        } else {
+            runCatching { app.iduanju.core.plugin.VerifyPromptGate.reset(host) }
+            runCatching { app.iduanju.core.plugin.SiteSessions.clearHealth(host) }
+        }
+    }
+
+    internal fun hasClearanceCookie(rawCookie: String?): Boolean {
+        if (rawCookie.isNullOrBlank()) return false
+        return rawCookie.split(';').any { seg ->
+            val t = seg.trim()
+            val eq = t.indexOf('=')
+            eq > 0 && t.substring(0, eq).trim() == "cf_clearance" && t.substring(eq + 1).trim().isNotEmpty()
+        }
+    }
+
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 

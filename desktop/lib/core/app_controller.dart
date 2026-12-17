@@ -14,6 +14,7 @@ import 'ffi_bridge.dart';
 import 'http_proxy_override.dart';
 import 'models.dart';
 import 'novel_models.dart';
+import 'season_parser.dart';
 import 'tg_models.dart';
 
 part 'controller/app_controller_sources.dart';
@@ -24,7 +25,26 @@ part 'controller/app_controller_comic_music.dart';
 part 'controller/app_controller_plugins.dart';
 part 'controller/app_controller_telegram.dart';
 
-enum NavTab { home, discover, player, tvbox, comic, novel, music, telegram, plugins }
+enum NavTab { home, discover, player, comic, novel, music, telegram, plugins }
+
+class NextDramaRecommendation {
+  final MediaItem item;
+  final int tier; // 1: 下一季, 2: 同类/详情推荐, 3: 热播推荐
+
+  const NextDramaRecommendation({required this.item, required this.tier});
+
+  String get headline => switch (tier) {
+    1 => '即将连播下一季',
+    2 => '即将连播推荐剧集',
+    _ => '即将连播热播剧集',
+  };
+
+  String get badge => switch (tier) {
+    1 => '下一季',
+    2 => '推荐剧集',
+    _ => '热播推荐',
+  };
+}
 
 class PendingDomainAuthRequest {
   final String pluginId;
@@ -70,6 +90,8 @@ class AppController extends ChangeNotifier {
   MediaDetail? inspectingDetail;
   bool loadingDetail = false;
   String? detailError;
+  bool loadingDetailMore = false;
+  String? detailMoreError;
   ActorProfileResult? inspectingActor;
   bool loadingActor = false;
   String? actorError;
@@ -78,14 +100,32 @@ class AppController extends ChangeNotifier {
   List<InstalledPlugin> plugins = [];
   List<PluginSubscription> subscriptions = [];
   List<MusicPluginConfig> musicPlugins = [];
-  List<MacCmsSite> maccmsSites = [];
-  List<LivePlaylistSource> liveSources = [];
   List<WatchProgress> history = [];
   List<FavoriteMedia> favorites = [];
   List<MusicTrack> musicFavorites = [];
   Map<String, PluginAccountProfile> accountProfiles = {};
   AppSettings settings = const AppSettings();
   List<CoreLogEntry> logs = [];
+
+  // Narrow ValueNotifiers so theme/media ticks NEVER force root MaterialApp or full-shell rebuilds
+  late final ValueNotifier<({ThemeMode mode, String fontPreset})> themeNotifier = ValueNotifier(
+    (mode: settings.resolvedThemeMode, fontPreset: settings.fontPreset),
+  );
+  final ValueNotifier<Duration> musicPositionNotifier = ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<Duration> musicDurationNotifier = ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<double> novelAudioPositionNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> novelAudioDurationNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<Duration> videoPositionNotifier = ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<Duration> videoBufferedNotifier = ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<String?> sleepTimerLabelNotifier = ValueNotifier<String?>(null);
+
+  void _syncThemeNotifier() {
+    if (_disposed) return;
+    final next = (mode: settings.resolvedThemeMode, fontPreset: settings.fontPreset);
+    if (themeNotifier.value != next) {
+      themeNotifier.value = next;
+    }
+  }
 
   // 小说（idj1 `type: "novel"`）：PC 只保留书架行 + 按需拉取正文，缓存与云端同步交给插件/手机端。
   String? novelPluginId;
@@ -208,6 +248,34 @@ class AppController extends ChangeNotifier {
   Timer? _blackScreenWatchdog;
   final Map<String, _CachedEpisodePlay> _episodePlayCache = {};
   final Set<String> prebufferedEpisodeKeys = {};
+  int _prebufferScheduledGen = -1;
+  bool _advancingFromCompletion = false;
+  double _lastKnownVideoDurationSec = 0.0;
+  int danmakuTransitionSeq = 0;
+  bool danmakuLastTransitionSeamless = false;
+  double danmakuPreviousEpisodeDurationSec = 0.0;
+
+  // Player P0 Controls: Sleep Timer, Aspect Fill, Tech HUD, Subtitles & Finale Auto-Continue
+  int sleepTimerMode = 0; // 0: off, -1: 本集播完, >0: timed minutes
+  DateTime? sleepTimerEndsAt;
+  Timer? _sleepTimerTick;
+  bool videoFillMode = false; // false: BoxFit.contain (适应), true: BoxFit.cover (铺满)
+  bool showTechHud = false;
+  String? selectedExternalSubtitleUrl;
+  bool subtitlesDisabled = false;
+  NextDramaRecommendation? pendingNextDrama;
+  final Set<String> _skippedNextDramaSids = {};
+  bool _resolvingNextDrama = false;
+
+  // Subscriptions Auto-Refresh, Plugin Updates & WebDAV Sync state
+  bool _autoRefreshingSubs = false;
+  Timer? _subAutoRefreshTimer;
+  bool checkingPluginUpdates = false;
+  bool updatingAllPlugins = false;
+  Map<String, PluginUpdateItem> pluginUpdates = {};
+  bool webdavSyncing = false;
+  bool? webdavStatusOk;
+  String? webdavStatusMessage;
 
   // Interactive import / subscription loading state (prevents silent UI freeze on slow networks)
   bool importingSource = false;
@@ -227,7 +295,7 @@ class AppController extends ChangeNotifier {
   List<AppReleaseInfo> releaseList = const [];
   bool isInstalledWindows = false;
   String? installingReleaseTag;
-  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.32';
+  String get appVersion => (core?.appVersion.isNotEmpty ?? false) ? core!.appVersion : '1.0.36';
   final Map<String, Future<bool>> _inflightDomainAuth = {};
   final Map<String, DateTime> _deniedDomainAuthUntil = {};
   Future<void> _domainDialogSerial = Future.value();
@@ -250,9 +318,6 @@ class AppController extends ChangeNotifier {
   final Set<String> _prefetchingComicChapters = {};
   final Set<String> _prefetchedComicImageUrls = {};
 
-  // TVBox Immersive Theater state
-  bool tvImmersive = false;
-
   // Yimeng Music (`media_kit` audio engine + Unified 5-source Music Hub)
   late final Player musicPlayer;
   late final Player novelAudioPlayer;
@@ -261,6 +326,7 @@ class AppController extends ChangeNotifier {
   List<MusicChart> musicCharts = [];
   List<MusicPlaylist> musicPlaylists = [];
   List<MusicPlaylist> musicCloudPlaylists = [];
+  List<MusicPlaylist> musicLocalPlaylists = const [];
   List<MusicTrack> musicDailyTracks = [];
   List<MusicTrack> musicFmTracks = [];
   String musicFmLabel = '私人 FM';
@@ -278,6 +344,13 @@ class AppController extends ChangeNotifier {
   String currentLyricsSource = '';
   bool searchingMusic = false;
   String musicSearchQuery = '';
+  String musicSearchPluginId = '';
+  int musicSearchPage = 1;
+  bool musicSearchHasMore = false;
+  bool loadingMoreMusicSearch = false;
+  bool hasCompletedMusicSearch = false;
+  int musicSearchQueriedSources = 0;
+  int _musicSearchGen = 0;
   List<MusicPlaylist> musicSearchPlaylists = [];
   String musicPlaylistSearchQuery = '';
   bool searchingMusicPlaylists = false;
@@ -391,16 +464,18 @@ class AppController extends ChangeNotifier {
     _subs.add(
       novelAudioPlayer.stream.position.listen((pos) {
         if (_disposed) return;
-        novelAudioPosition = pos.inMilliseconds / 1000.0;
-        notifyListeners();
+        final sec = pos.inMilliseconds / 1000.0;
+        novelAudioPosition = sec;
+        novelAudioPositionNotifier.value = sec;
       }),
     );
     _subs.add(
       novelAudioPlayer.stream.duration.listen((dur) {
         if (_disposed) return;
         if (dur.inMilliseconds > 0) {
-          novelAudioDuration = dur.inMilliseconds / 1000.0;
-          notifyListeners();
+          final sec = dur.inMilliseconds / 1000.0;
+          novelAudioDuration = sec;
+          novelAudioDurationNotifier.value = sec;
         }
       }),
     );
@@ -424,14 +499,14 @@ class AppController extends ChangeNotifier {
       musicPlayer.stream.position.listen((pos) {
         if (_disposed) return;
         musicPosition = pos;
-        notifyListeners();
+        musicPositionNotifier.value = pos;
       }),
     );
     _subs.add(
       musicPlayer.stream.duration.listen((dur) {
         if (_disposed) return;
         musicDuration = dur;
-        notifyListeners();
+        musicDurationNotifier.value = dur;
       }),
     );
     _subs.add(
@@ -471,7 +546,7 @@ class AppController extends ChangeNotifier {
               !floatingVideoActive &&
               activeDetail != null &&
               !isDirectPluginId(activeDetail!.pluginId) &&
-              activeLiveChannelTitle == null) {
+              !isPlayingLive) {
             unawaited(_saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true));
           }
         }
@@ -529,26 +604,78 @@ class AppController extends ChangeNotifier {
     _subs.add(
       videoPlayer.stream.completed.listen((done) {
         if (_disposed) return;
-        if (done && !_openingVideo && activeDetail != null && activeLiveChannelTitle == null) {
+        if (!done) {
+          _advancingFromCompletion = false;
+          return;
+        }
+        if (!_openingVideo && !_advancingFromCompletion && activeDetail != null && !isPlayingLive) {
           final dur = videoPlayer.state.duration;
           final pos = dur > Duration.zero ? dur : videoPlayer.state.position;
+          final stateDurSec = dur.inMilliseconds / 1000.0;
+          final statePosSec = pos.inMilliseconds / 1000.0;
+          final prevDurSec = _lastKnownVideoDurationSec > 0
+              ? _lastKnownVideoDurationSec
+              : (stateDurSec > 0 ? stateDurSec : statePosSec);
           unawaited(_saveCurrentProgress(pos, forceCloudReport: true));
-          if (settings.autoNextEpisode) {
-            final eps = activeDetail!.lines.elementAtOrNull(activeLineIndex)?.episodes ?? const [];
-            if (activeEpisodeIndex + 1 < eps.length) {
-              playEpisode(activeLineIndex, activeEpisodeIndex + 1);
-            }
+          if (sleepTimerMode == -1) {
+            unawaited(videoPlayer.pause().catchError((_) {}));
+            setSleepTimer(0, silent: true);
+            showToast('本集已播完，定时关闭已暂停播放');
+            return;
+          }
+          final eps = activeDetail!.lines.elementAtOrNull(activeLineIndex)?.episodes ?? const [];
+          final nextEpIdx = AppController.resolveCompletedAutoNextIndex(
+            completed: done,
+            openingVideo: _openingVideo,
+            advancingFromCompletion: _advancingFromCompletion,
+            isPlayingLive: isPlayingLive,
+            autoNextEpisode: settings.autoNextEpisode,
+            sleepTimerMode: sleepTimerMode,
+            activeEpisodeIndex: activeEpisodeIndex,
+            episodeCount: eps.length,
+          );
+          if (nextEpIdx != null) {
+            _advancingFromCompletion = true;
+            unawaited(
+              playEpisode(
+                activeLineIndex,
+                nextEpIdx,
+                seamlessAuto: true,
+                previousEpisodeDurationSec: prevDurSec,
+              ),
+            );
+          } else if (eps.isNotEmpty &&
+              activeEpisodeIndex == eps.length - 1 &&
+              settings.autoContinueNextDrama &&
+              !floatingVideoActive) {
+            _advancingFromCompletion = true;
+            unawaited(_triggerFinaleAutoContinue(activeDetail!));
           }
         }
       }),
     );
     _subs.add(
+      videoPlayer.stream.duration.listen((dur) {
+        if (_disposed || _openingVideo) return;
+        if (dur > Duration.zero) {
+          _lastKnownVideoDurationSec = dur.inMilliseconds / 1000.0;
+        }
+      }),
+    );
+    _subs.add(
+      videoPlayer.stream.buffer.listen((buf) {
+        if (_disposed) return;
+        videoBufferedNotifier.value = buf;
+      }),
+    );
+    _subs.add(
       videoPlayer.stream.position.listen((pos) {
         if (_disposed) return;
+        videoPositionNotifier.value = pos;
         if (!videoFirstFrameReady && pos.inMilliseconds >= 50) {
           _checkMarkFirstFrameReady();
         }
-        if (activeDetail != null && !_openingVideo && activeLiveChannelTitle == null) {
+        if (activeDetail != null && !_openingVideo && !isPlayingLive) {
           final now = DateTime.now();
           if (videoPlayer.state.playing) {
             if (_episodeWatchTickAt != null) {
@@ -607,7 +734,8 @@ class AppController extends ChangeNotifier {
         await _setMpvProp(platform, 'audio-pitch-correction', 'yes');
         await _setMpvProp(platform, 'hr-seek', 'yes');
         await _setMpvProp(platform, 'audio-stream-silence', 'yes');
-        await _setMpvProp(platform, 'keep-open', 'no');
+        // media_kit emits `stream.completed` strictly from mpv's `eof-reached` property, which requires keep-open=yes.
+        await _setMpvProp(platform, 'keep-open', 'yes');
         await _setMpvProp(platform, 'cache', 'yes');
         await _setMpvProp(platform, 'demuxer-max-bytes', '67108864');
         await _setMpvProp(platform, 'demuxer-max-back-bytes', '33554432');
@@ -854,7 +982,7 @@ class AppController extends ChangeNotifier {
     if (!_openingVideo &&
         activeDetail != null &&
         !isDirectPluginId(activeDetail!.pluginId) &&
-        activeLiveChannelTitle == null) {
+        !isPlayingLive) {
       await _saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true);
     }
     _playGen++;
@@ -872,6 +1000,17 @@ class AppController extends ChangeNotifier {
     usingSoftwareFallback = false;
     activePlayResult = null;
     playerError = null;
+    _prebufferScheduledGen = -1;
+    _advancingFromCompletion = false;
+    _lastKnownVideoDurationSec = 0.0;
+    selectedExternalSubtitleUrl = null;
+    subtitlesDisabled = false;
+    pendingNextDrama = null;
+    danmakuTransitionSeq++;
+    danmakuLastTransitionSeamless = false;
+    danmakuPreviousEpisodeDurationSec = 0.0;
+    videoPositionNotifier.value = Duration.zero;
+    videoBufferedNotifier.value = Duration.zero;
     if (clearPlayCache) {
       _episodePlayCache.clear();
       prebufferedEpisodeKeys.clear();
@@ -902,7 +1041,7 @@ class AppController extends ChangeNotifier {
       case 'onProgress':
         final posMs = (args['positionMs'] as num?)?.toInt() ?? 0;
         final durMs = (args['durationMs'] as num?)?.toInt() ?? 0;
-        if (posMs > 0) {
+        if (posMs > 0 && !isPlayingLive) {
           await _saveCurrentProgress(Duration(milliseconds: posMs), overrideDurationMs: durMs);
         }
         return true;
@@ -932,7 +1071,7 @@ class AppController extends ChangeNotifier {
           _awaitingOpenResult = true;
           await videoPlayer.open(_buildVideoMedia(_activeStreamUrl!, _activeStreamHeaders), play: playing);
           await videoPlayer.setRate(effectiveVideoRate);
-          if (posMs > 800) {
+          if (!isPlayingLive && posMs > 800) {
             await Future<void>.delayed(const Duration(milliseconds: 220));
             await videoPlayer.seek(Duration(milliseconds: posMs));
           }
@@ -1005,7 +1144,7 @@ class AppController extends ChangeNotifier {
       await _configureMpvProperties(useHardware: settings.hardwareDecode);
       await _applyMusicEqPreset(settings.musicEqPreset);
       if (!settings.onboardingCompleted) {
-        if (plugins.isNotEmpty || maccmsSites.isNotEmpty || musicPlugins.isNotEmpty) {
+        if (plugins.isNotEmpty || musicPlugins.isNotEmpty) {
           // Existing users who already configured sources skip first-launch guide silently
           unawaited(updateSettings(settings.copyWith(onboardingCompleted: true)));
         } else {
@@ -1029,6 +1168,15 @@ class AppController extends ChangeNotifier {
       if (first != null) {
         await selectHomeSource(first.$1);
       }
+      // Background WebDAV auto-sync & 6-hour subscription refresh (silent, non-blocking)
+      unawaited(autoSyncWebDavOnLaunchIfNeeded());
+      unawaited(autoRefreshSubscriptionsIfNeeded());
+      _subAutoRefreshTimer?.cancel();
+      _subAutoRefreshTimer = Timer.periodic(const Duration(minutes: 30), (_) {
+        if (!_disposed) {
+          unawaited(autoRefreshSubscriptionsIfNeeded());
+        }
+      });
     } catch (e) {
       bootError = e.toString();
       initialized = true;
@@ -1036,8 +1184,194 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  static const List<NavTab> defaultRailTabOrder = [
+    NavTab.home,
+    NavTab.discover,
+    NavTab.comic,
+    NavTab.novel,
+    NavTab.music,
+    NavTab.telegram,
+    NavTab.plugins,
+  ];
+
+  static String navTabCanonicalKey(NavTab tab) => switch (tab) {
+    NavTab.home => 'home',
+    NavTab.discover => 'discover',
+    NavTab.comic => 'comic',
+    NavTab.novel => 'novel',
+    NavTab.music => 'music',
+    NavTab.telegram => 'telegram',
+    NavTab.plugins => 'profile',
+    NavTab.player => 'player',
+  };
+
+  static NavTab? navTabFromCanonicalKey(String key) => switch (key.trim()) {
+    'home' => NavTab.home,
+    'discover' => NavTab.discover,
+    'comic' => NavTab.comic,
+    'novel' => NavTab.novel,
+    'music' => NavTab.music,
+    'telegram' => NavTab.telegram,
+    'profile' => NavTab.plugins,
+    _ => null,
+  };
+
+  static String defaultNavTabLabel(NavTab tab) => switch (tab) {
+    NavTab.home => '首页',
+    NavTab.discover => '找剧',
+    NavTab.comic => '漫画',
+    NavTab.novel => '小说',
+    NavTab.music => '音乐',
+    NavTab.telegram => '频道',
+    NavTab.plugins => '我的',
+    NavTab.player => '播放',
+  };
+
+  static List<NavTab> resolveOrderedNavTabs({
+    required List<String> savedOrder,
+    required List<NavTab> visibleTabs,
+  }) {
+    final visibleSet = visibleTabs.toSet();
+    final ordered = <NavTab>[];
+    final seen = <NavTab>{};
+    for (final key in savedOrder) {
+      final tab = navTabFromCanonicalKey(key);
+      if (tab != null && visibleSet.contains(tab) && seen.add(tab)) {
+        ordered.add(tab);
+      }
+    }
+    for (final tab in visibleTabs) {
+      if (seen.add(tab)) {
+        ordered.add(tab);
+      }
+    }
+    return ordered;
+  }
+
+  static String resolveNavTabLabel(NavTab tab, Map<String, String> customLabels) {
+    final raw = customLabels[navTabCanonicalKey(tab)]?.trim() ?? '';
+    return raw.isNotEmpty ? raw : defaultNavTabLabel(tab);
+  }
+
+  static String clampNavTabLabel(String raw, {int maxChars = 12}) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final runes = trimmed.runes;
+    if (runes.length <= maxChars) return trimmed;
+    return String.fromCharCodes(runes.take(maxChars));
+  }
+
+  /// Preserves foreign/unknown tab keys (e.g. mobile-only keys) while applying desktop order.
+  static List<String> mergeBottomTabOrderForSave({
+    required List<String> desktopOrder,
+    required List<String> existingOrder,
+  }) {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final raw in desktopOrder) {
+      final k = raw.trim();
+      if (k.isNotEmpty && seen.add(k)) {
+        out.add(k);
+      }
+    }
+    for (final raw in existingOrder) {
+      final k = raw.trim();
+      if (k.isNotEmpty && navTabFromCanonicalKey(k) == null && seen.add(k)) {
+        out.add(k);
+      }
+    }
+    return out;
+  }
+
+  /// Preserves foreign/unknown tab label overrides while cleaning/clamping desktop labels.
+  static Map<String, String> mergeBottomTabLabelsForSave({
+    required Map<String, String> desktopLabels,
+    required Map<String, String> existingLabels,
+  }) {
+    final out = <String, String>{};
+    for (final entry in existingLabels.entries) {
+      final k = entry.key.trim();
+      final v = entry.value.trim();
+      if (k.isNotEmpty && v.isNotEmpty && navTabFromCanonicalKey(k) == null) {
+        out[k] = v;
+      }
+    }
+    for (final entry in desktopLabels.entries) {
+      final k = entry.key.trim();
+      final tab = navTabFromCanonicalKey(k);
+      if (k.isEmpty) continue;
+      final clamped = clampNavTabLabel(entry.value);
+      if (clamped.isEmpty) continue;
+      if (tab != null && clamped == defaultNavTabLabel(tab)) continue;
+      out[k] = clamped;
+    }
+    return out;
+  }
+
   static double effectiveRateFor(double speed, {required bool isLive}) =>
       isLive ? 1.0 : speed.clamp(0.5, 3.0).toDouble();
+
+  /// Pure auto-advance resolver used on `videoPlayer.stream.completed` so desktop playback
+  /// deterministically steps to the next episode without playlist-index drift or double-advancing.
+  static int? resolveCompletedAutoNextIndex({
+    required bool completed,
+    required bool openingVideo,
+    required bool advancingFromCompletion,
+    required bool isPlayingLive,
+    required bool autoNextEpisode,
+    required int sleepTimerMode,
+    required int activeEpisodeIndex,
+    required int episodeCount,
+  }) {
+    if (!completed || openingVideo || advancingFromCompletion || isPlayingLive) return null;
+    if (sleepTimerMode == -1 || !autoNextEpisode) return null;
+    final next = activeEpisodeIndex + 1;
+    return (next >= 0 && next < episodeCount) ? next : null;
+  }
+
+  static List<(String, String, String)> filterVideoSourceEntries(
+    List<InstalledPlugin> visiblePlugins, {
+    List<String> homeSourceOrder = const [],
+  }) {
+    final out = <(String, String, String)>[];
+    for (final p in visiblePlugins) {
+      if (!p.enabled) continue;
+      if (p.type == 'video' || p.type == 'shortdrama' || p.type == 'comic' || p.type == 'live') {
+        out.add((p.id, p.name, p.type));
+      }
+    }
+    if (homeSourceOrder.isNotEmpty) {
+      final rank = <String, int>{};
+      for (int i = 0; i < homeSourceOrder.length; i++) {
+        rank[homeSourceOrder[i]] = i;
+      }
+      out.sort((a, b) {
+        final ra = rank[a.$1] ?? 100000;
+        final rb = rank[b.$1] ?? 100000;
+        return ra.compareTo(rb);
+      });
+    }
+    return out;
+  }
+
+  static List<InstalledPlugin> filterVideoOnlyPlugins(List<InstalledPlugin> visiblePlugins) =>
+      visiblePlugins
+          .where((p) => p.enabled && (p.type == 'video' || p.type == 'shortdrama' || p.type == 'live'))
+          .toList();
+
+  static List<(String, String, String)> filterSwitchableSources(
+    List<(String, String, String)> allSources,
+    String currentPluginId,
+  ) =>
+      allSources.where((s) => s.$3 != 'comic' && s.$3 != 'live' && s.$1 != currentPluginId).take(12).toList();
+
+  static bool resolveIsPlayingLive({
+    required String? activeLiveChannelTitle,
+    required MediaDetail? activeDetail,
+    required List<InstalledPlugin> plugins,
+  }) =>
+      activeLiveChannelTitle != null ||
+      (activeDetail != null && plugins.any((p) => p.id == activeDetail.pluginId && p.type == 'live'));
 
   static String? suggestedWildcardDomain(String rawHost) {
     const multiTenant = {
@@ -1103,13 +1437,15 @@ class AppController extends ChangeNotifier {
     if (!_openingVideo &&
         activeDetail != null &&
         !isDirectPluginId(activeDetail!.pluginId) &&
-        activeLiveChannelTitle == null) {
+        !isPlayingLive) {
       unawaited(_saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true));
     }
     _disposed = true;
     _toastTimer?.cancel();
     _blackScreenWatchdog?.cancel();
     _importTimer?.cancel();
+    _sleepTimerTick?.cancel();
+    _subAutoRefreshTimer?.cancel();
     if (floatingVideoActive && Platform.isMacOS) {
       unawaited(_floatingChannel.invokeMethod('close').catchError((_) {}));
     }
@@ -1117,6 +1453,14 @@ class AppController extends ChangeNotifier {
       s.cancel();
     }
     _subs.clear();
+    themeNotifier.dispose();
+    musicPositionNotifier.dispose();
+    musicDurationNotifier.dispose();
+    novelAudioPositionNotifier.dispose();
+    novelAudioDurationNotifier.dispose();
+    videoPositionNotifier.dispose();
+    videoBufferedNotifier.dispose();
+    sleepTimerLabelNotifier.dispose();
     videoPlayer.dispose();
     musicPlayer.dispose();
     novelAudioPlayer.dispose();

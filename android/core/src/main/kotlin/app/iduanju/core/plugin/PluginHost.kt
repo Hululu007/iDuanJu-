@@ -141,6 +141,8 @@ class PluginHost(
     @Volatile var onRequest: ((HttpUrl, Map<String, String>) -> Unit)? = null
     /** Test hook: request → (status, headers, body). */
     @Volatile var fixture: ((String, String) -> Triple<Int, Map<String, String>, ByteArray>?)? = null
+    /** Snapshot of the most recent outgoing HTTP request headers (for verification in unit tests). */
+    @Volatile internal var lastRequestHeaders: Map<String, String> = emptyMap()
 
     fun currentExtraDomains(): List<String> = synchronized(extraDomainsSet) { extraDomainsSet.toList() }
     fun currentMediaPolicy(): DomainPolicy = mediaPolicy
@@ -559,7 +561,7 @@ class PluginHost(
         val direct = if (a.has("direct") && !a.isNull("direct")) a.optBoolean("direct", false) else manifest.prefersDirect
         val extraCookies = sanitizeCookieMap(a.optJSONObject("cookies"))
         val respType = a.optString("responseType", "text")
-        val cfMode = a.optString("cloudflare", "auto")
+        val cfMode = a.optString("cloudflare", "auto").trim().lowercase()
         var hops = 0; var m = method; var bd = body; var cfRetries = 0
         // Set when a verified site still challenges OkHttp: the request has to come from the browser engine.
         var forceBrowser = false
@@ -568,6 +570,7 @@ class PluginHost(
         while (true) {
             rateLimit()
             val start = System.currentTimeMillis()
+            lastRequestHeaders = LinkedHashMap(headers)
             val viaBrowser = forceBrowser || SiteSessions.identityFor(url.host)?.browserOnly == true
             onRequest?.invoke(url, headers.toMap())
             val browserHit = if (viaBrowser && browserFetch != null) {
@@ -611,7 +614,7 @@ class PluginHost(
                 }
                 if (verified == null) {
                     val handler = onVerifyRequired
-                    if (!manifest.cloudflare || handler == null) throw PluginException("E_CF_REQUIRED", "$host 需要人机验证（$why）")
+                    if (handler == null) throw PluginException("E_CF_REQUIRED", "$host 需要人机验证（$why）")
                     // Asked twice and still stuck? Then asking a third time cannot help — say why and stop.
                     SiteSessions.blockedMessage(host)?.let { throw PluginException("E_CF_REQUIRED", it) }
                     if (!VerifyPromptGate.enter(host)) {

@@ -27,36 +27,9 @@ extension AppControllerSourcesExt on AppController {
     return list;
   }
 
-  /// All enabled visible video/shortdrama/comic/MacCMS sources sorted by user custom `homeSourceOrder`.
-  List<(String, String, String)> get allVideoSources {
-    final out = <(String, String, String)>[];
-    for (final p in visiblePlugins) {
-      if (!p.enabled) continue;
-      if (p.type == 'video' || p.type == 'shortdrama' || p.type == 'comic') {
-        out.add((p.id, p.name, p.type));
-      }
-    }
-    if (settings.enableMaccms || settings.enableTvbox) {
-      for (final s in maccmsSites) {
-        if (s.enabled && (!s.adult || settings.showAdult)) {
-          out.add((s.key, s.name, 'video'));
-        }
-      }
-    }
-    final order = settings.homeSourceOrder;
-    if (order.isNotEmpty) {
-      final rank = <String, int>{};
-      for (int i = 0; i < order.length; i++) {
-        rank[order[i]] = i;
-      }
-      out.sort((a, b) {
-        final ra = rank[a.$1] ?? 100000;
-        final rb = rank[b.$1] ?? 100000;
-        return ra.compareTo(rb);
-      });
-    }
-    return out;
-  }
+  /// All enabled visible video/shortdrama/comic/live sources sorted by user custom `homeSourceOrder`.
+  List<(String, String, String)> get allVideoSources =>
+      AppController.filterVideoSourceEntries(visiblePlugins, homeSourceOrder: settings.homeSourceOrder);
 
   /// Sources displayed on the Home top bar (excludes sources folded into `hiddenHomeSources`; search still uses all).
   List<(String, String, String)> get videoSources {
@@ -382,10 +355,9 @@ extension AppControllerSourcesExt on AppController {
 
   Future<void> autoGroupHomeFolders() async {
     final all = allVideoSources;
-    final cmsKeys = maccmsSites.map((e) => e.key).toSet();
-    final shorts = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'shortdrama').map((s) => s.$1).toList();
-    final vods = all.where((s) => !cmsKeys.contains(s.$1) && s.$3 == 'video').map((s) => s.$1).toList();
-    final cms = all.where((s) => cmsKeys.contains(s.$1)).map((s) => s.$1).toList();
+    final shorts = all.where((s) => s.$3 == 'shortdrama').map((s) => s.$1).toList();
+    final vods = all.where((s) => s.$3 == 'video').map((s) => s.$1).toList();
+    final lives = all.where((s) => s.$3 == 'live').map((s) => s.$1).toList();
 
     final folders = <HomeFolderConfig>[];
     if (shorts.length >= 2) {
@@ -398,9 +370,9 @@ extension AppControllerSourcesExt on AppController {
         HomeFolderConfig(id: 'f_auto_vod', name: '影视', icon: 'film', sourceKeys: vods, lastActiveKey: vods.first),
       );
     }
-    if (cms.length >= 2) {
+    if (lives.length >= 2) {
       folders.add(
-        HomeFolderConfig(id: 'f_auto_cms', name: '采集站', icon: 'server', sourceKeys: cms, lastActiveKey: cms.first),
+        HomeFolderConfig(id: 'f_auto_live', name: '直播', icon: 'live', sourceKeys: lives, lastActiveKey: lives.first),
       );
     }
     if (folders.isEmpty) {
@@ -413,10 +385,7 @@ extension AppControllerSourcesExt on AppController {
   }
 
   Future<void> disableSourceById(String id) async {
-    if (maccmsSites.any((s) => s.key == id)) {
-      await toggleMacCmsSite(id, false);
-      showToast('已停用采集站');
-    } else if (plugins.any((p) => p.id == id)) {
+    if (plugins.any((p) => p.id == id)) {
       await togglePlugin(id, false);
       showToast('已停用片源插件');
     }
@@ -425,16 +394,7 @@ extension AppControllerSourcesExt on AppController {
   Future<void> disableFolderSourcesBatch(String folderId) async {
     final folder = settings.homeFolders.where((f) => f.id == folderId).firstOrNull;
     if (folder == null || folder.sourceKeys.isEmpty) return;
-    final cmsSet = maccmsSites.map((s) => s.key).toSet();
-    final pIds = <String>[];
-    for (final k in folder.sourceKeys) {
-      if (cmsSet.contains(k)) {
-        await toggleMacCmsSite(k, false);
-      } else {
-        pIds.add(k);
-      }
-    }
-    for (final pid in pIds) {
+    for (final pid in folder.sourceKeys) {
       await togglePlugin(pid, false);
     }
     showToast('已停用「${folder.name}」组内 ${folder.sourceKeys.length} 个片源');
@@ -495,12 +455,9 @@ extension AppControllerSourcesExt on AppController {
   Future<void> disableDeadTestedSources() async {
     final deadIds = sourceLatencyMs.entries.where((e) => e.value < 0).map((e) => e.key).toSet();
     if (deadIds.isEmpty) return;
-    final cmsSet = maccmsSites.map((s) => s.key).toSet();
     final pIds = <String>[];
     for (final id in deadIds) {
-      if (cmsSet.contains(id)) {
-        await toggleMacCmsSite(id, false);
-      } else if (plugins.any((p) => p.id == id)) {
+      if (plugins.any((p) => p.id == id)) {
         pIds.add(id);
       }
       sourceLatencyMs.remove(id);
@@ -617,8 +574,7 @@ extension AppControllerSourcesExt on AppController {
     }
   }
 
-  List<InstalledPlugin> get videoOnlyPlugins =>
-      visiblePlugins.where((p) => p.enabled && (p.type == 'video' || p.type == 'shortdrama')).toList();
+  List<InstalledPlugin> get videoOnlyPlugins => AppController.filterVideoOnlyPlugins(visiblePlugins);
 
   List<InstalledPlugin> get filterCapablePlugins => videoOnlyPlugins.where((p) => p.hasCap('filterPanel')).toList();
 
@@ -717,7 +673,11 @@ extension AppControllerSourcesExt on AppController {
   // ==================== Shell & UI State ====================
 
   bool get hasActiveVideo => activeDetail != null || activeLiveChannelTitle != null;
-  bool get isPlayingLive => activeLiveChannelTitle != null;
+  bool get isPlayingLive => AppController.resolveIsPlayingLive(
+    activeLiveChannelTitle: activeLiveChannelTitle,
+    activeDetail: activeDetail,
+    plugins: plugins,
+  );
   double get effectiveVideoRate => AppController.effectiveRateFor(playbackSpeed, isLive: isPlayingLive);
   double get effectiveVideoVolume => videoMuted ? 0.0 : videoVolume.clamp(0.0, 1.0).toDouble();
   double get effectiveMusicVolume => musicMuted ? 0.0 : musicVolume.clamp(0.0, 1.0).toDouble();
@@ -792,7 +752,7 @@ extension AppControllerSourcesExt on AppController {
       if (!_openingVideo &&
           activeDetail != null &&
           !AppController.isDirectPluginId(activeDetail!.pluginId) &&
-          activeLiveChannelTitle == null) {
+          !isPlayingLive) {
         unawaited(_saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true));
       }
       videoPlayer.pause();
@@ -815,7 +775,7 @@ extension AppControllerSourcesExt on AppController {
         !_openingVideo &&
         activeDetail != null &&
         !AppController.isDirectPluginId(activeDetail!.pluginId) &&
-        activeLiveChannelTitle == null) {
+        !isPlayingLive) {
       await _saveCurrentProgress(videoPlayer.state.position, forceCloudReport: true);
     }
     if (windowFullScreen) {
@@ -838,19 +798,92 @@ extension AppControllerSourcesExt on AppController {
     notifyListeners();
   }
 
-  Future<void> toggleTheme() async {
-    await updateSettings(settings.copyWith(darkMode: !settings.darkMode));
+  List<NavTab> orderedVisibleNavTabs() {
+    final visible = <NavTab>[
+      NavTab.home,
+      NavTab.discover,
+      if (comicPlugins.isNotEmpty) NavTab.comic,
+      if (novelPlugins.isNotEmpty) NavTab.novel,
+      NavTab.music,
+      if (settings.enableTelegram) NavTab.telegram,
+      NavTab.plugins,
+    ];
+    return AppController.resolveOrderedNavTabs(
+      savedOrder: settings.bottomTabOrder,
+      visibleTabs: visible,
+    );
+  }
+
+  List<NavTab> orderedAllRailNavTabs() => AppController.resolveOrderedNavTabs(
+    savedOrder: settings.bottomTabOrder,
+    visibleTabs: AppController.defaultRailTabOrder,
+  );
+
+  String navTabLabel(NavTab tab) =>
+      AppController.resolveNavTabLabel(tab, settings.bottomTabLabels);
+
+  Future<void> saveBottomTabPrefs(
+    List<String> order,
+    Map<String, String> labels,
+  ) async {
+    final mergedOrder = AppController.mergeBottomTabOrderForSave(
+      desktopOrder: order,
+      existingOrder: settings.bottomTabOrder,
+    );
+    final mergedLabels = AppController.mergeBottomTabLabelsForSave(
+      desktopLabels: labels,
+      existingLabels: settings.bottomTabLabels,
+    );
+    await updateSettings(
+      settings.copyWith(
+        bottomTabOrder: mergedOrder,
+        bottomTabLabels: mergedLabels,
+      ),
+    );
+    showToast('导航栏排序与名称已保存');
+  }
+
+  Future<void> resetBottomTabPrefs() async {
+    await updateSettings(
+      settings.copyWith(
+        bottomTabOrder: const [],
+        bottomTabLabels: const {},
+      ),
+    );
+    showToast('已恢复默认导航栏排序与名称');
+  }
+
+  Future<void> setThemeMode(String mode) async {
+    final normalized = (mode == 'system' || mode == 'light' || mode == 'dark') ? mode : 'dark';
+    final nextDark = switch (normalized) {
+      'light' => false,
+      'dark' => true,
+      _ => settings.darkMode,
+    };
+    await updateSettings(settings.copyWith(themeMode: normalized, darkMode: nextDark));
+  }
+
+  Future<void> toggleTheme({Brightness? currentPlatformBrightness}) async {
+    final currentlyDark = switch (settings.themeMode) {
+      'light' => false,
+      'dark' => true,
+      'system' => (currentPlatformBrightness ?? Brightness.dark) == Brightness.dark,
+      _ => settings.darkMode,
+    };
+    await setThemeMode(currentlyDark ? 'light' : 'dark');
   }
 
   Future<void> updateSettings(AppSettings next) async {
     final adultChanged = next.showAdult != settings.showAdult;
     final hwChanged = next.hardwareDecode != settings.hardwareDecode;
     final eqChanged = next.musicEqPreset != settings.musicEqPreset;
+    final autoNextChanged = next.autoNextEpisode != settings.autoNextEpisode;
     final speedChanged = (next.defaultPlaybackSpeed - settings.defaultPlaybackSpeed).abs() > 0.01;
     final volChanged = (next.videoVolume - settings.videoVolume).abs() > 0.005;
     final musicVolChanged = (next.musicVolume - settings.musicVolume).abs() > 0.005;
     final patch = next.changedFieldsSince(settings);
     settings = next;
+    _syncThemeNotifier();
     if (speedChanged) {
       playbackSpeed = next.defaultPlaybackSpeed.clamp(0.5, 3.0);
       if (!isPlayingLive) {
@@ -870,6 +903,11 @@ extension AppControllerSourcesExt on AppController {
     notifyListeners();
     if (hwChanged) {
       unawaited(_configureMpvProperties(useHardware: next.hardwareDecode));
+    }
+    if (autoNextChanged) {
+      if (next.autoNextEpisode && hasActiveVideo && !floatingVideoActive && !isPlayingLive) {
+        _schedulePrebufferNextEpisodes(_playGen);
+      }
     }
     if (!next.enableTelegram && activeTab == NavTab.telegram) {
       setTab(NavTab.home);
@@ -908,12 +946,6 @@ extension AppControllerSourcesExt on AppController {
     musicPlugins = ((data['musicPlugins'] as List?) ?? const [])
         .map((e) => MusicPluginConfig.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
-    maccmsSites = ((data['maccmsSites'] as List?) ?? const [])
-        .map((e) => MacCmsSite.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-    liveSources = ((data['liveSources'] as List?) ?? const [])
-        .map((e) => LivePlaylistSource.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
     history = ((data['history'] as List?) ?? const [])
         .map((e) => WatchProgress.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
@@ -923,6 +955,12 @@ extension AppControllerSourcesExt on AppController {
     musicFavorites = ((data['musicFavorites'] as List?) ?? const [])
         .map((e) => MusicTrack.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+    if (data['musicLocalPlaylists'] is List) {
+      musicLocalPlaylists = (data['musicLocalPlaylists'] as List)
+          .whereType<Map>()
+          .map((e) => MusicPlaylist.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
     final rawProfs = data['accountProfiles'];
     if (rawProfs is Map) {
       accountProfiles = rawProfs.map(
@@ -933,6 +971,7 @@ extension AppControllerSourcesExt on AppController {
     }
     if (data['settings'] is Map) {
       settings = AppSettings.fromJson(Map<String, dynamic>.from(data['settings'] as Map));
+      _syncThemeNotifier();
     }
     if (data['tgChannels'] is List) {
       tgChannels = (data['tgChannels'] as List)

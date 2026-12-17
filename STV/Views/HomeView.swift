@@ -8,12 +8,12 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var gate = SourceGate.shared
     @ObservedObject private var pluginStore = PluginStore.shared
-    @ObservedObject private var cmsStore = CMSStore.shared
     @State private var source: HomeSource
     @State private var scrollSourceKey: String?
     @State private var subs: [HomeSource: HomeTab]
-    /// Cached: building it walks every site, plugin and 采集站, and it used to run several times per body.
+    /// Cached: building it walks every site and plugin, and it used to run several times per body.
     @State private var sources: [HomeSource] = HomeSource.all
+    @State private var manageableSources: [HomeSource] = HomeSource.allManageable
     @State private var topEntries: [HomeTopEntry] = HomeSource.topBarEntries
     @State private var editingFolder: HomeFolder? = nil
     @State private var creatingFolderSeedKey: String? = nil
@@ -24,8 +24,9 @@ struct HomeView: View {
     /// Lazy page mounting: only build the active page, its immediate ±1 swipe neighbors, and previously visited pages
     /// so jumping across tabs or installing a new plugin never instantiates all intermediate pages on the main thread.
     @State private var visited: Set<HomeSource>
-    @State private var scrolled: [HomeSource: Bool] = [:]
-    @State private var headerCollapse: CGFloat = 0
+    @State private var scrolled: [String: Bool] = [:]
+    @State private var headerScrollSink = HomeHeaderScrollSink()
+    @StateObject private var collapseState = TopBarCollapseState()
     @State private var headerSpan: VSpan?
     @State private var safeSpan: VSpan?
     @State private var showChannels = false
@@ -43,6 +44,7 @@ struct HomeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.railLeadingInset) private var railInset
     @Environment(\.rootTabActive) private var rootTabActive
+    @Environment(\.usesNativeLiquidTabBar) private var usesNativeLiquidTabBar
     private var rest: VSpan? {
         guard let h = headerSpan, let s = safeSpan else { return nil }
         return VSpan(top: h.bottom, bottom: s.bottom)
@@ -50,9 +52,9 @@ struct HomeView: View {
     private var bottomInset: CGFloat { safeSpan?.inset ?? GlassTabBar.clearance + 34 }
     /// Home-indicator part of the bottom safe area; the rest is the floating tab bar (none next to the iPad rail).
     private var indicator: CGFloat { bottomInset >= GlassTabBar.clearance ? bottomInset - GlassTabBar.clearance : bottomInset }
-    private var pinned: Bool { scrolled[source] ?? false }
+    private var pinned: Bool { scrolled[source.key] ?? false }
     private var sourceRevisionToken: String {
-        "\(gate.revision)-\(pluginStore.revision)-\(cmsStore.revision)"
+        "\(gate.revision)-\(pluginStore.revision)"
     }
 
     init() {
@@ -95,20 +97,21 @@ struct HomeView: View {
             if isActivePage {
                 HomeTabBarScrollBinder(
                     bindToken: "\(s.key)|\(subTab.hashValue)|\(sourceRevisionToken)",
-                    headerTravel: max(headerSpan.map { $0.bottom - $0.top } ?? 108, 72),
-                    onHeaderCollapse: { next in
-                        if abs(next - headerCollapse) > 0.004 {
-                            headerCollapse = next
-                        }
-                    }
+                    headerTravel: max(headerSpan?.bottom ?? 168, 108),
+                    collapseState: collapseState
                 )
                 .allowsHitTesting(false)
             }
         }
-        .environment(\.homeHeader, HomeHeader(active: true, pageVisible: isActivePage, rest: rest, pagerTop: safeSpan?.top ?? 0, tabBar: bottomInset - indicator, onScrolled: { v in
-            guard s == source else { return }
-            if scrolled[s] != v { scrolled[s] = v }
-        }))
+        .environment(\.homeHeader, HomeHeader(
+            active: true,
+            pageVisible: isActivePage,
+            rest: rest,
+            pagerTop: safeSpan?.top ?? 0,
+            tabBar: bottomInset - indicator,
+            sourceKey: s.key,
+            scrollSink: headerScrollSink
+        ))
     }
 
     @ViewBuilder
@@ -171,36 +174,38 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var adaptedPagerContainer: some View {
+        if usesNativeLiquidTabBar {
+            // Full-bleed edge-to-edge under iOS 26+ native Liquid Glass TabView: cards scroll all the way
+            // past the Dynamic Island at the top and behind the minimized/expanded glass Dock at the bottom.
+            pagerContent
+                .ignoresSafeArea(.container, edges: .vertical)
+        } else {
+            pagerContent
+                .padding(.bottom, indicator)
+                .ignoresSafeArea(.container, edges: .vertical)
+        }
+    }
+
     var body: some View {
-        pagerContent
-        // The pager stops at the home indicator: iOS 26 centres pages in the UIKit safe region,
-        // so overlapping the indicator lifts every page by half its inset.
-        .padding(.bottom, indicator)
-        .ignoresSafeArea(.container, edges: .bottom)
-        .background { SpanReader(span: $safeSpan).ignoresSafeArea(.keyboard) }
-        .overlay(alignment: .top) {
-            let headerTravel = max(headerSpan.map { $0.bottom - $0.top } ?? 108, 72)
-            let clampedCollapse = min(max(headerCollapse, 0), 1)
-            header
-                .offset(y: -headerTravel * clampedCollapse)
-                .opacity(Double(max(0, 1 - clampedCollapse * 1.15)))
-                .allowsHitTesting(clampedCollapse < 0.85)
-                .background { SpanReader(span: $headerSpan) }
-        }
-        .overlay(alignment: .top) {
-            GeometryReader { g in
-                STVTheme.bg
-                    .frame(height: g.safeAreaInsets.top)
-                    .ignoresSafeArea(edges: .top)
+        ZStack(alignment: .top) {
+            adaptedPagerContainer
+
+            CollapsibleHomeHeaderOverlay(
+                collapseState: collapseState,
+                headerTravel: max(headerSpan?.bottom ?? 168, 108),
+                headerSpan: $headerSpan
+            ) {
+                header
             }
-            .frame(height: 0)
-            .allowsHitTesting(false)
         }
+        .background { SpanReader(span: $safeSpan).ignoresSafeArea(.keyboard) }
         .dsAmbient(visible: !pinned)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showChannels, onDismiss: { reorderingSources = false; draggingSourceRow = false }) { channelPanel }
         .sheet(item: $editingFolder) { f in
-            HomeFolderEditorSheet(initialFolder: f, allSources: HomeSource.allManageable) { saved in
+            HomeFolderEditorSheet(initialFolder: f, allSources: manageableSources) { saved in
                 gate.updateFolder(saved)
                 refreshSources()
             } onDissolve: {
@@ -212,7 +217,7 @@ struct HomeView: View {
             HomeFolderEditorSheet(
                 initialFolder: nil,
                 seedSourceKey: creatingFolderSeedKey,
-                allSources: HomeSource.allManageable
+                allSources: manageableSources
             ) { created in
                 let f = gate.createFolder(
                     name: created.name,
@@ -255,8 +260,11 @@ struct HomeView: View {
         .compatOnChange(of: sourceRevisionToken) { _ in refreshSources() }
         .compatOnChange(of: source) { next in
             if !visited.contains(next) { visited.insert(next) }
-            if headerCollapse > 0 {
-                withAnimation(.easeOut(duration: 0.2)) { headerCollapse = 0 }
+            collapseState.resetExternal(animated: true, duration: 0.2)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .stvDockDidExpand)) { _ in
+            if rootTabActive {
+                collapseState.resetExternal(animated: true, duration: 0.22)
             }
         }
         .compatOnChange(of: scrollSourceKey) { nextKey in
@@ -273,9 +281,10 @@ struct HomeView: View {
             await LegadoSourceStore.prewarm()
         }
         .onAppear {
+            configureScrollSink()
             refreshSources()
             if !onboardingDone {
-                if pluginStore.plugins.isEmpty && cmsStore.sites.isEmpty {
+                if pluginStore.plugins.isEmpty {
                     showOnboarding = true
                 } else {
                     onboardingDone = true
@@ -284,7 +293,20 @@ struct HomeView: View {
         }
     }
 
+    private func configureScrollSink() {
+        let sourceBinding = $source
+        let scrolledBinding = $scrolled
+        headerScrollSink.handler = { key, v in
+            guard sourceBinding.wrappedValue.key == key else { return }
+            if scrolledBinding.wrappedValue[key] != v {
+                scrolledBinding.wrappedValue[key] = v
+            }
+        }
+    }
+
     private func refreshSources() {
+        let nextManageable = HomeSource.allManageable
+        if nextManageable != manageableSources { manageableSources = nextManageable }
         let nextTop = HomeSource.topBarEntries
         if nextTop != topEntries { topEntries = nextTop }
         let now = HomeSource.all
@@ -303,10 +325,10 @@ struct HomeView: View {
         return nil
     }
 
-    /// Use the currently visible home source as the initial search provider.
+    /// Use the currently visible home source as the initial search provider (when searchable).
     private var activeSearchSource: DramaSource {
         switch source {
-        case .site(let site): return site
+        case .site(let site) where SourceGate.shared.searchSources.contains(site): return site
         default: return SourceGate.shared.searchSources.first ?? .hongguo
         }
     }
@@ -314,14 +336,14 @@ struct HomeView: View {
     // MARK: Header (search + filter, source bar)
 
     private var channelButtonLabel: String {
-        let total = HomeSource.allManageable.count
-        let hidden = HomeSource.allManageable.count - sources.count
+        let total = manageableSources.count
+        let hidden = total - sources.count
         if total > 7 || hidden > 0 { return "频道 · \(total)" }
         return "频道"
     }
 
     private var hasCustomChannels: Bool {
-        HomeSource.allManageable.count > sources.count || HomeSource.allManageable.count > 7
+        manageableSources.count > sources.count || manageableSources.count > 7
     }
 
     private var header: some View {
@@ -407,7 +429,7 @@ struct HomeView: View {
         }
         .padding(.top, 8)
         .padding(.bottom, 8)
-        .background { LiquidEdgeFade(visible: pinned) }
+        .background { LiquidEdgeFade(visible: pinned, alwaysSolid: true) }
     }
 
     private var topChannelBar: some View {
@@ -672,12 +694,6 @@ struct HomeView: View {
                     refreshSources()
                     homeToast = "已彻底卸载「\(item.rawLabel)」"
                 } label: { Label("彻底卸载插件", systemImage: "trash") }
-            } else if let ck = ds.cmsKey {
-                Button(role: .destructive) {
-                    cmsStore.remove(ck)
-                    refreshSources()
-                    homeToast = "已删除采集站「\(item.rawLabel)」"
-                } label: { Label("删除采集站", systemImage: "trash") }
             }
         default:
             EmptyView()
@@ -685,26 +701,26 @@ struct HomeView: View {
     }
 
     private func autoCreateTypeFolders() {
-        let all = HomeSource.allManageable
+        let all = manageableSources
         let shorts = all.filter { channelBucket(for: $0) == .shortdrama }.map(\.key)
         let videos = all.filter { channelBucket(for: $0) == .video }.map(\.key)
-        let cms = all.filter { channelBucket(for: $0) == .cms }.map(\.key)
+        let lives = all.filter { channelBucket(for: $0) == .live }.map(\.key)
         var created = 0
         if shorts.count >= 2 { _ = gate.createFolder(name: "短剧", icon: "bolt", sourceKeys: shorts); created += 1 }
         if videos.count >= 2 { _ = gate.createFolder(name: "影视", icon: "film", sourceKeys: videos); created += 1 }
-        if cms.count >= 2 { _ = gate.createFolder(name: "采集站", icon: "server", sourceKeys: cms); created += 1 }
+        if lives.count >= 2 { _ = gate.createFolder(name: "直播", icon: "tv", sourceKeys: lives); created += 1 }
         refreshSources()
         homeToast = created > 0 ? "已按类型自动生成 \(created) 个顶栏文件夹" : "同类型片源不足 2 个，可长按任意标签手动建组"
     }
 
     private enum HomeChannelBucket: String, CaseIterable {
-        case shortdrama, video, cms, builtin, other
+        case shortdrama, video, live, builtin, other
 
         var label: String {
             switch self {
             case .shortdrama: "短剧插件"
             case .video: "长视频插件"
-            case .cms: "采集站"
+            case .live: "直播插件"
             case .builtin: "内置与功能"
             case .other: "其他片源"
             }
@@ -714,7 +730,7 @@ struct HomeView: View {
             switch self {
             case .shortdrama: "film.stack"
             case .video: "play.rectangle.fill"
-            case .cms: "server.rack"
+            case .live: "dot.radiowaves.left.and.right"
             case .builtin: "square.grid.2x2.fill"
             case .other: "puzzlepiece.extension"
             }
@@ -724,7 +740,7 @@ struct HomeView: View {
             switch self {
             case .shortdrama: STVTheme.accent
             case .video: Color(red: 0.35, green: 0.56, blue: 0.96)
-            case .cms: STVTheme.accentWarm
+            case .live: Color(red: 0.62, green: 0.48, blue: 0.95)
             case .builtin: STVTheme.ok
             case .other: Color(red: 0.62, green: 0.48, blue: 0.95)
             }
@@ -734,7 +750,7 @@ struct HomeView: View {
             switch self {
             case .shortdrama: STVTheme.accentSoft
             case .video: Color(red: 0.35, green: 0.56, blue: 0.96).opacity(0.14)
-            case .cms: STVTheme.warmSoft
+            case .live: Color(red: 0.62, green: 0.48, blue: 0.95).opacity(0.14)
             case .builtin: STVTheme.okSoft
             case .other: Color(red: 0.62, green: 0.48, blue: 0.95).opacity(0.14)
             }
@@ -750,10 +766,10 @@ struct HomeView: View {
                 switch p.manifest.type {
                 case .shortdrama: return .shortdrama
                 case .video: return .video
+                case .live: return .live
                 default: return .other
                 }
             }
-            if s.cmsKey != nil { return .cms }
             return .builtin
         }
     }
@@ -795,7 +811,7 @@ struct HomeView: View {
     }
 
     private var channelPanel: some View {
-        let allItems = HomeSource.allManageable
+        let allItems = manageableSources
         let visibleItems = sources
         let hiddenItems = allItems.filter { gate.isHiddenOnHome($0.key) }
         let importedItems = allItems.filter(\.isImported)
@@ -825,7 +841,7 @@ struct HomeView: View {
         let anyCollapsed = activeBuckets.contains { !expandedChannelBuckets.contains($0.rawValue) }
         let enabledFeatureCount = [
             gate.showChannelsTab, gate.showMangaTab, gate.showNovelTab,
-            gate.showMusicTab, gate.showTVBoxTab, gate.enableCMS,
+            gate.showMusicTab,
         ].filter { $0 }.count
         let multiSubBuiltins = visibleItems.filter { $0.subs.count > 1 && matches($0) }
 
@@ -1208,7 +1224,7 @@ struct HomeView: View {
                                     Text("功能频道与导航开关")
                                         .font(.system(size: 15, weight: .bold))
                                         .foregroundStyle(STVTheme.text)
-                                    Text("\(enabledFeatureCount)/6")
+                                    Text("\(enabledFeatureCount)/4")
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(STVTheme.secondary)
                                         .padding(.horizontal, 7).padding(.vertical, 2)
@@ -1232,8 +1248,6 @@ struct HomeView: View {
                                     homeFeatureChip("漫画", on: gate.showMangaTab) { gate.setShowMangaTab(!gate.showMangaTab) }
                                     homeFeatureChip("底部小说", on: gate.showNovelTab) { gate.setShowNovelTab(!gate.showNovelTab) }
                                     homeFeatureChip("底部音乐", on: gate.showMusicTab) { gate.setShowMusicTab(!gate.showMusicTab) }
-                                    homeFeatureChip("底部 TVBox", on: gate.showTVBoxTab) { gate.setShowTVBoxTab(!gate.showTVBoxTab) }
-                                    homeFeatureChip("苹果 CMS", on: gate.enableCMS) { gate.setEnableCMS(!gate.enableCMS) }
                                 }
                                 .padding(12)
                             }
@@ -1396,7 +1410,7 @@ struct HomeView: View {
 
     private var onboardingSheet: some View {
         let features: [(icon: String, title: String, detail: String)] = [
-            ("puzzlepiece.extension", "零内置纯净空壳", "不内置任何第三方源，支持导入 .idjplugin 沙箱插件、订阅链接与苹果 CMS 采集站。"),
+            ("puzzlepiece.extension", "零内置纯净空壳", "不内置任何第三方源，支持导入 .idjplugin 沙箱插件与订阅链接。"),
             ("arrow.triangle.2.circlepath", "与 PC / 手机 100% 备份互通", "支持导出或导入 .idjbackup 备份与 WebDAV 双向同步，一键迁移片源、观看进度与音乐库。"),
             ("line.3.horizontal", "顶部频道拖动排序与收起", "点击首页右上角「频道」，按住右侧 ≡ 即可直接拖动顺序或隐藏不常用片源。"),
             ("slider.horizontal.3", "全局播放偏好与影音体验", "可在设置中固定默认倍速与弹幕外观，同时畅享漫画、小说与译梦聚合音乐。"),
@@ -1524,18 +1538,36 @@ struct HomeView: View {
     }
 }
 
+/// Dedicated wrapper that observes `TopBarCollapseState` so scroll-driven collapse updates ONLY transform
+/// the floating header overlay without re-evaluating `HomeView.body` or mounted feed pages.
+private struct CollapsibleHomeHeaderOverlay<Header: View>: View {
+    @ObservedObject var collapseState: TopBarCollapseState
+    let headerTravel: CGFloat
+    @Binding var headerSpan: VSpan?
+    @ViewBuilder let header: () -> Header
+
+    var body: some View {
+        let clampedCollapse = min(max(collapseState.progress, 0), 1)
+        header()
+            .offset(y: -headerTravel * clampedCollapse)
+            .opacity(clampedCollapse >= 0.99 ? 0 : 1)
+            .allowsHitTesting(clampedCollapse < 0.85)
+            .background { SpanReader(span: $headerSpan) }
+    }
+}
+
 /// Binds the active page's vertical `UIScrollView` as the home root hosting controller's bottom content scroll view
 /// (on iOS 26+ for native `TabView.tabBarMinimizeBehavior(.onScrollDown)`) and tracks its scroll offset on all iOS
 /// versions to drive smooth top-header collapsing without ever binding to the outer horizontal pager or neighbor pages.
 private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
     let bindToken: String
     let headerTravel: CGFloat
-    let onHeaderCollapse: (CGFloat) -> Void
+    let collapseState: TopBarCollapseState
 
     func makeUIViewController(context: Context) -> BinderVC { BinderVC() }
 
     func updateUIViewController(_ vc: BinderVC, context: Context) {
-        vc.update(token: bindToken, headerTravel: headerTravel, onHeaderCollapse: onHeaderCollapse)
+        vc.update(token: bindToken, headerTravel: headerTravel, collapseState: collapseState)
     }
 
     static func dismantleUIViewController(_ vc: BinderVC, coordinator: ()) {
@@ -1569,15 +1601,18 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
 
         private var lastToken: String = ""
         private var headerTravel: CGFloat = 108
-        private var onHeaderCollapse: ((CGFloat) -> Void)?
+        private weak var collapseState: TopBarCollapseState?
+        private var lastExternalResetToken: Int = -1
         private let collapseTracker = TopBarCollapseTracker()
         private var isDeactivated = false
         private var pendingItems: [DispatchWorkItem] = []
+        private var settleWorkItem: DispatchWorkItem?
         private weak var boundScrollView: UIScrollView?
         private var detachProbe: ScrollViewDetachProbe?
         private var hiddenObservation: NSKeyValueObservation?
         private var offsetObservation: NSKeyValueObservation?
         private var lastLayoutSize: CGSize = .zero
+        private var lastValidCheckAt: CFTimeInterval = 0
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -1589,6 +1624,14 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard !isDeactivated else { return }
+            // Native TabBar always returns expanded on viewDidAppear (e.g. popping back from Detail/Search
+            // or switching back from another tab): expand the top header in lockstep.
+            if (collapseState?.progress ?? 0) > 0.001 || collapseTracker.progress > 0.001 {
+                collapseTracker.sync(progress: 0)
+                DispatchQueue.main.async { [weak self] in
+                    self?.collapseState?.resetExternal(animated: true)
+                }
+            }
             scheduleBind(force: true)
         }
 
@@ -1599,34 +1642,60 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
             let sizeChanged = abs(size.width - lastLayoutSize.width) > 1 || abs(size.height - lastLayoutSize.height) > 1
             if sizeChanged {
                 lastLayoutSize = size
-            }
-            if sizeChanged || !isCurrentBindingValid() {
                 scheduleBind(force: true)
+                return
+            }
+            if pendingItems.isEmpty && !isCurrentBindingValid() {
+                scheduleBind(force: false)
             }
         }
 
-        func update(token: String, headerTravel: CGFloat, onHeaderCollapse: @escaping (CGFloat) -> Void) {
+        func update(token: String, headerTravel: CGFloat, collapseState: TopBarCollapseState) {
             isDeactivated = false
             self.headerTravel = max(headerTravel, 64)
-            self.onHeaderCollapse = onHeaderCollapse
+            if self.collapseState !== collapseState {
+                self.collapseState?.unregisterResetObserver(self)
+                self.collapseState = collapseState
+                collapseState.registerResetObserver(self) { [weak self] target in
+                    self?.collapseTracker.sync(progress: target)
+                    if let st = self?.collapseState {
+                        self?.lastExternalResetToken = st.externalResetToken
+                    }
+                }
+                lastExternalResetToken = collapseState.externalResetToken
+                collapseTracker.sync(progress: collapseState.progress)
+            } else if lastExternalResetToken != collapseState.externalResetToken {
+                lastExternalResetToken = collapseState.externalResetToken
+                collapseTracker.sync(progress: collapseState.progress)
+            }
             let changed = token != lastToken
             lastToken = token
             if changed {
                 collapseTracker.reset()
-                DispatchQueue.main.async { onHeaderCollapse(0) }
-            }
-            if changed || !isCurrentBindingValid() {
+                DispatchQueue.main.async { [weak collapseState] in
+                    collapseState?.resetExternal(animated: true)
+                }
                 scheduleBind(force: true)
+            } else if pendingItems.isEmpty && !isCurrentBindingValid() {
+                scheduleBind(force: false)
             }
         }
 
         func deactivate() {
             isDeactivated = true
+            collapseState?.unregisterResetObserver(self)
             cancelPending()
             detachFromCurrentScrollView()
         }
 
         deinit {
+            let stateRef = collapseState
+            let ownerID = ObjectIdentifier(self)
+            if let stateRef {
+                Task { @MainActor in
+                    stateRef.unregisterResetObserver(id: ownerID)
+                }
+            }
             cancelPending()
             detachFromCurrentScrollView()
         }
@@ -1634,6 +1703,21 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         private func cancelPending() {
             pendingItems.forEach { $0.cancel() }
             pendingItems.removeAll()
+            settleWorkItem?.cancel()
+            settleWorkItem = nil
+        }
+
+        private func scheduleSettle(for sv: UIScrollView) {
+            settleWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self, weak sv] in
+                guard let self, !self.isDeactivated, let sv else { return }
+                let active = sv.isTracking || sv.isDragging || sv.isDecelerating
+                if let update = self.collapseTracker.settleIfNeeded(isUserInteracting: active) {
+                    self.collapseState?.applyScrollProgress(update.progress, animated: update.animated)
+                }
+            }
+            settleWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: item)
         }
 
         private func detachFromCurrentScrollView() {
@@ -1647,16 +1731,17 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
                 detachProbe = nil
             }
             boundScrollView = nil
+            lastValidCheckAt = 0
         }
 
         private func scheduleBind(force: Bool = false) {
             guard !isDeactivated else { return }
-            if !force && isCurrentBindingValid() { return }
+            if !force && (!pendingItems.isEmpty || isCurrentBindingValid()) { return }
             cancelPending()
             for delay in Self.retryDelays {
                 let item = DispatchWorkItem { [weak self] in
                     guard let self, !self.isDeactivated else { return }
-                    if self.bindActiveVerticalScrollView() {
+                    if self.bindActiveVerticalScrollView(forceReattach: force) {
                         self.cancelPending()
                     }
                 }
@@ -1724,8 +1809,15 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
         }
 
         private func isCurrentBindingValid() -> Bool {
-            guard let sv = boundScrollView,
-                  let hostVC = resolveHomeHostVC(),
+            guard let sv = boundScrollView, sv.window != nil, !sv.isHidden, sv.alpha > 0.01,
+                  detachProbe?.superview === sv else {
+                return false
+            }
+            let now = CACurrentMediaTime()
+            if sv.isTracking || sv.isDragging || sv.isDecelerating || (now - lastValidCheckAt < 0.25) {
+                return true
+            }
+            guard let hostVC = resolveHomeHostVC(),
                   let rootView = hostVC.view,
                   let window = rootView.window,
                   let visibleAnchor = currentVisibleAnchorFrame(in: window) else {
@@ -1735,13 +1827,19 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
                 guard hostVC.contentScrollView(for: .bottom) === sv else { return false }
             }
             guard sv.isDescendant(of: rootView) else { return false }
-            return isCandidateVerticalScrollView(sv, visibleAnchor: visibleAnchor, in: window) != nil
+            let valid = isCandidateVerticalScrollView(sv, visibleAnchor: visibleAnchor, in: window) != nil
+            if valid { lastValidCheckAt = now }
+            return valid
         }
 
         private func attachLifecycleObservers(to sv: UIScrollView) {
-            if boundScrollView === sv, detachProbe?.superview === sv { return }
+            if boundScrollView === sv, detachProbe?.superview === sv {
+                lastValidCheckAt = CACurrentMediaTime()
+                return
+            }
             detachFromCurrentScrollView()
             boundScrollView = sv
+            lastValidCheckAt = CACurrentMediaTime()
 
             let probe = ScrollViewDetachProbe()
             probe.onDetach = { [weak self, weak sv] in
@@ -1767,19 +1865,35 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
                 }
             }
 
-            collapseTracker.reset()
+            let y = sv.contentOffset.y + sv.adjustedContentInset.top
+            if y <= 12 {
+                collapseTracker.sync(progress: 0)
+                if (collapseState?.progress ?? 0) > 0.001 {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.collapseState?.applyScrollProgress(0, animated: true)
+                    }
+                }
+            } else {
+                collapseTracker.sync(progress: collapseState?.progress ?? 0)
+            }
             offsetObservation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
                 guard let self, !self.isDeactivated else { return }
-                if let next = self.collapseTracker.handleScroll(scrollView, travel: self.headerTravel) {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.onHeaderCollapse?(next)
+                if let update = self.collapseTracker.handleScroll(scrollView, travel: self.headerTravel) {
+                    DispatchQueue.main.async { [weak self, weak scrollView] in
+                        guard let self else { return }
+                        self.collapseState?.applyScrollProgress(update.progress, animated: update.animated)
+                        if let scrollView, update.progress > 0.01, update.progress < 0.99 {
+                            self.scheduleSettle(for: scrollView)
+                        } else {
+                            self.settleWorkItem?.cancel()
+                        }
                     }
                 }
             }
         }
 
         @discardableResult
-        private func bindActiveVerticalScrollView() -> Bool {
+        private func bindActiveVerticalScrollView(forceReattach: Bool = false) -> Bool {
             guard let hostVC = resolveHomeHostVC(),
                   let rootView = hostVC.view,
                   let window = rootView.window,
@@ -1808,7 +1922,12 @@ private struct HomeTabBarScrollBinder: UIViewControllerRepresentable {
             guard let target = best?.sv else { return false }
 
             if #available(iOS 26.0, *) {
-                if hostVC.contentScrollView(for: .bottom) !== target {
+                if hostVC.contentScrollView(for: .bottom) === target {
+                    if forceReattach {
+                        hostVC.setContentScrollView(nil, for: .bottom)
+                        hostVC.setContentScrollView(target, for: .bottom)
+                    }
+                } else {
                     hostVC.setContentScrollView(target, for: .bottom)
                 }
             }

@@ -110,8 +110,6 @@ fun TvHistoryScreen() {
     var focusTarget by remember { mutableStateOf<String?>(null) }
     var deletion by remember { mutableStateOf(0) }
     LibraryFocusAfterChange(focusTarget) { focusTarget = null }
-    // 与手机端一致：云端只给 id 的条目在进页时顺手补一次详情（每进程一次、最多 8 条），拿不到就显示「未知剧集」。
-    LaunchedEffect(records.size) { if (records.any { it.needsMeta }) app.iduanju.plugin.HistoryMetaRepair.request() }
     TvPage(routeKey = TvRoutes.HISTORY, initialFocus = { records.firstOrNull()?.let { "history:row:${it.seriesId}" } ?: "history:empty:home" }) {
         TvPageShell {
             PageHeader("观看历史", if (records.isEmpty()) null else "共 ${records.size} 部 · 右侧 ✕ 删除", actions = {
@@ -169,16 +167,16 @@ private fun HistoryItem(p: WatchProgress, onResume: () -> Unit, onRemove: () -> 
         val tint = if (focus.focused) c.bg else c.text
         val sub = if (focus.focused) c.elevated else c.secondary
         Row(focus.modifier.weight(1f).background(bg, RoundedCornerShape(TvDimens.cardRadius)).padding(horizontal = TvDimens.spaceMd, vertical = TvDimens.spaceSm), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceLg)) {
-            Thumb(p.cover.ifEmpty { Catalog.peekCover(p.seriesId) }, p.displayTitle, THUMB_WIDTH_DP)
+            Thumb(p.cover.ifEmpty { Catalog.peekCover(p.seriesId) }, p.title, THUMB_WIDTH_DP)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(p.displayTitle, color = tint, fontSize = TvDimens.textBody, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.title, color = tint, fontSize = TvDimens.textBody, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val status = when {
                     !TvSourceRepo.isShowVisible(p.seriesId) -> "片源不可用，可删除记录"
                     p.isLive -> p.resumeLabel
                     else -> "${p.resumeLabel} · ${formatSeconds(p.seconds)}"
                 }
                 Text(status, color = sub, fontSize = TvDimens.textSmall)
-                TvProgressBar(p.fraction, Modifier.width(160.dp))
+                if (!p.isLive) TvProgressBar(p.fraction, Modifier.width(160.dp))
             }
             Text(formatAgo(p.updatedAt), color = sub, fontSize = TvDimens.textSmall)
         }
@@ -268,17 +266,8 @@ fun TvCollectionScreen(title: String, ids: List<String>) {
     val visibleIds = ids.distinct().filter { TvSourceRepo.isShowVisible(it) }
     val wanted = visibleIds.toHashSet()
     val cached = BoardCache.items.values.asSequence().flatten().filter { it.seriesId in wanted }.associateBy { it.seriesId }
-    // 标题兜底不能把 id 当名字：先从观看历史拿净化后的剧名，再退到详情缓存，最后才允许占位。
-    val historyTitles = remember(visibleIds.size) {
-        IdjApp.instance.library.history.associate { it.seriesId to it.displayTitle }
-    }
     val shows = visibleIds.map { sid ->
-        cached[sid] ?: HGSeries(
-            seriesId = sid,
-            title = historyTitles[sid]?.takeIf { it != app.iduanju.core.history.WatchHistoryText.PLACEHOLDER }
-                ?: Catalog.peekTitle(sid).ifBlank { sid },
-            cover = Catalog.peekCover(sid),
-        )
+        cached[sid] ?: HGSeries(seriesId = sid, title = Catalog.peekTitle(sid).ifBlank { sid }, cover = Catalog.peekCover(sid))
     }
     TvPage(routeKey = "collection/$title") {
         TvPageShell {

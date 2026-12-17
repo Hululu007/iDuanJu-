@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.ui.theme.IdjThemeColors
@@ -57,14 +58,12 @@ private data class RailTab(val route: String, val label: String, val icon: TvIco
 private val RailTabs = listOf(
     RailTab(TvRoutes.SEARCH, "搜索", TvIcon.Search),
     RailTab(TvRoutes.HOME, "首页", TvIcon.Home),
-    // 影视仓用堆叠图标（Dns）：与找剧的九宫格（Grid）区分，19dp 下仍可辨。
-    RailTab(TvRoutes.TVBOX, "影视仓", TvIcon.Dns),
     RailTab(TvRoutes.DISCOVER, "找剧", TvIcon.Grid),
     RailTab(TvRoutes.MINE, "我的", TvIcon.Person),
 )
 
 /**
- * 左侧导航栏（原型 js/ui/rail.js）：搜索 / 首页 / 影视仓 / 找剧 / 我的。
+ * 左侧导航栏（原型 js/ui/rail.js）：搜索 / 首页 / 找剧 / 我的。
  * 从左边进来时落在当前 Tab。上下移动会切换 Tab，按右键或 OK 回到内容区。
  */
 @Composable
@@ -106,6 +105,28 @@ private fun RailPendingFocus(registry: TvFocusRegistry, route: String) {
 
 @Composable
 private fun RailBody(currentTab: String, expanded: Boolean, onSelect: (String) -> Unit) {
+    val settings = app.iduanju.IdjApp.instance.settings
+    val bottomOrder = settings.bottomTabOrder
+    val bottomLabels = settings.bottomTabLabels
+    val railTabs = remember(bottomOrder, bottomLabels) {
+        val ordered = app.iduanju.data.BottomTabPrefs.orderedTvTabKeys(bottomOrder)
+        buildList {
+            add(RailTab(TvRoutes.SEARCH, "搜索", TvIcon.Search))
+            ordered.forEach { key ->
+                when (key) {
+                    app.iduanju.data.BottomTabPrefs.KEY_HOME -> add(
+                        RailTab(TvRoutes.HOME, app.iduanju.data.BottomTabPrefs.displayLabel(bottomLabels, key, "首页"), TvIcon.Home),
+                    )
+                    app.iduanju.data.BottomTabPrefs.KEY_DISCOVER -> add(
+                        RailTab(TvRoutes.DISCOVER, app.iduanju.data.BottomTabPrefs.displayLabel(bottomLabels, key, "找剧"), TvIcon.Grid),
+                    )
+                    app.iduanju.data.BottomTabPrefs.KEY_PROFILE -> add(
+                        RailTab(TvRoutes.MINE, app.iduanju.data.BottomTabPrefs.displayLabel(bottomLabels, key, "我的"), TvIcon.Person),
+                    )
+                }
+            }
+        }
+    }
     val shape = RoundedCornerShape(26.dp)
     val railWidth by animateDpAsState(if (expanded) 138.dp else 56.dp, tween(160), label = "railWidth")
     Column(
@@ -117,7 +138,7 @@ private fun RailBody(currentTab: String, expanded: Boolean, onSelect: (String) -
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        RailTabs.forEach { tab ->
+        railTabs.forEach { tab ->
             RailItem(tab, isCurrent = tab.route == currentTab, expanded = expanded, onSelect = onSelect)
         }
     }
@@ -180,6 +201,7 @@ private fun RailItem(tab: RailTab, isCurrent: Boolean, expanded: Boolean, onSele
                 fontWeight = if (isCurrent || focus.focused) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

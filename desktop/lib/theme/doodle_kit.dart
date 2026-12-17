@@ -65,48 +65,64 @@ class SketchRimPainter extends CustomPainter {
 }
 
 /// Crystal-clear obsidian/paper floating dock surface (`YMDockSurface` from YimengDesignKit.swift).
+/// Uses a zero-readback translucent glass surface by default so scrolling under floating rails/docks
+/// stays silky on Windows ANGLE and macOS HiDPI; pass [useBackdropBlur: true] only for static modals.
 class YMDockSurface extends StatelessWidget {
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry? padding;
   final bool circle;
+  final bool useBackdropBlur;
 
-  const YMDockSurface({super.key, required this.child, this.radius = 28, this.padding, this.circle = false});
+  const YMDockSurface({
+    super.key,
+    required this.child,
+    this.radius = 28,
+    this.padding,
+    this.circle = false,
+    this.useBackdropBlur = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final c = context.idj;
     final br = circle ? BorderRadius.circular(999) : BorderRadius.circular(radius);
+    final surfaceColor = useBackdropBlur
+        ? c.dockBg
+        : c.dockBg.withValues(alpha: c.dark ? 0.92 : 0.96);
+    final inner = CustomPaint(
+      foregroundPainter: SketchRimPainter(
+        color: c.sketchRim,
+        radius: radius,
+        dash: 6.0,
+        gap: 4.0,
+        circle: circle,
+      ),
+      child: Material(
+        color: surfaceColor,
+        child: padding != null ? Padding(padding: padding!, child: child) : child,
+      ),
+    );
     return RepaintBoundary(
       child: Container(
         decoration: BoxDecoration(
           borderRadius: br,
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: c.dark ? 0.46 : 0.11),
-              blurRadius: 24,
+              color: Colors.black.withValues(alpha: c.dark ? 0.44 : 0.11),
+              blurRadius: 20,
               offset: const Offset(0, 8),
             ),
           ],
         ),
         child: ClipRRect(
           borderRadius: br,
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: CustomPaint(
-              foregroundPainter: SketchRimPainter(
-                color: c.sketchRim,
-                radius: radius,
-                dash: 6.0,
-                gap: 4.0,
-                circle: circle,
-              ),
-              child: Material(
-                color: c.dockBg,
-                child: padding != null ? Padding(padding: padding!, child: child) : child,
-              ),
-            ),
-          ),
+          child: useBackdropBlur
+              ? BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                  child: inner,
+                )
+              : inner,
         ),
       ),
     );
@@ -306,7 +322,7 @@ class _YMTextFieldState extends State<YMTextField> {
 }
 
 /// Double-pass crayon stroke navigation glyphs (1:1 with `YMTabGlyph` in YimengDesignKit.swift).
-enum YMTabGlyph { home, discover, player, tvbox, comic, novel, music, telegram, plugins, profile, search }
+enum YMTabGlyph { home, discover, player, comic, novel, music, telegram, plugins, profile, search }
 
 class YMTabIcon extends StatelessWidget {
   final YMTabGlyph glyph;
@@ -369,19 +385,6 @@ class _YMTabIconPainter extends CustomPainter {
         p.moveTo(0.42 * s, 0.37 * s);
         p.lineTo(0.64 * s, 0.50 * s);
         p.lineTo(0.42 * s, 0.63 * s);
-        p.close();
-        break;
-      case YMTabGlyph.tvbox:
-        p.moveTo(0.34 * s, 0.14 * s);
-        p.lineTo(0.50 * s, 0.30 * s);
-        p.moveTo(0.66 * s, 0.14 * s);
-        p.lineTo(0.50 * s, 0.30 * s);
-        p.addRRect(
-          RRect.fromRectAndRadius(Rect.fromLTWH(0.14 * s, 0.30 * s, 0.72 * s, 0.54 * s), Radius.circular(0.14 * s)),
-        );
-        p.moveTo(0.44 * s, 0.47 * s);
-        p.lineTo(0.62 * s, 0.57 * s);
-        p.lineTo(0.44 * s, 0.67 * s);
         p.close();
         break;
       case YMTabGlyph.comic:
