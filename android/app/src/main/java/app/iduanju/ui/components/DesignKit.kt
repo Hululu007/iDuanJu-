@@ -104,33 +104,29 @@ object DS {
 
 // MARK: surfaces
 
-/** `.card`: Yimeng hand-drawn dashed sketch card border + warm/obsidian surface. */
+/** `.card`: Slate Marquee flat surface with crisp 0.75dp hairline rim (no dashed sketch noise). */
 @Composable
-fun Modifier.dsCard(radius: Dp = 20.dp): Modifier {
+fun Modifier.dsCard(radius: Dp = 10.dp): Modifier {
     val c = IdjThemeColors; val s = RoundedCornerShape(radius)
     return this
-        .then(if (!c.dark) Modifier.shadow(12.dp, s, ambientColor = c.shadowSoft, spotColor = Color.Black.copy(0.08f)) else Modifier)
+        .then(if (!c.dark) Modifier.shadow(6.dp, s, ambientColor = c.shadowSoft, spotColor = Color.Black.copy(0.06f)) else Modifier)
         .clip(s).background(c.card)
         .drawWithContent {
             drawContent()
-            val sw = 1.15.dp.toPx()
+            val sw = 0.75.dp.toPx()
             val cr = radius.toPx()
             drawRoundRect(
                 color = c.cardBorder,
                 topLeft = Offset(sw / 2f, sw / 2f),
                 size = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = sw,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
-                ),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
             )
         }
 }
 
-/** Draws a dashed pill outline (Yimeng hand-drawn sketch rim). */
-internal fun Modifier.dashedCapsuleBorder(color: Color, width: Dp = 1.dp, dash: Dp = 5.dp, gap: Dp = 3.5.dp): Modifier =
+/** Draws a crisp hairline pill outline (keeps function name for call-site compatibility). */
+internal fun Modifier.dashedCapsuleBorder(color: Color, width: Dp = 0.75.dp, dash: Dp = 5.dp, gap: Dp = 3.5.dp): Modifier =
     this.drawWithContent {
         drawContent()
         val sw = width.toPx()
@@ -140,11 +136,7 @@ internal fun Modifier.dashedCapsuleBorder(color: Color, width: Dp = 1.dp, dash: 
             topLeft = Offset(sw / 2f, sw / 2f),
             size = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = sw,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(dash.toPx(), gap.toPx())),
-            ),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
         )
     }
 
@@ -463,11 +455,11 @@ fun Modifier.ymControlSurface(
         .ymDashedRim(shape, rim, strokeWidth = 1.dp, dashOn = 5.5.dp, dashOff = 3.8.dp)
 }
 
-/** Draws an inset dashed sketch border along any Compose [Shape]. */
+/** Draws a crisp inset hairline border along any Compose [Shape] (keeps name for compatibility). */
 fun Modifier.ymDashedRim(
     shape: Shape,
     color: Color,
-    strokeWidth: Dp = 1.dp,
+    strokeWidth: Dp = 0.75.dp,
     dashOn: Dp = 6.dp,
     dashOff: Dp = 4.dp,
 ): Modifier = this.drawWithContent {
@@ -482,13 +474,7 @@ fun Modifier.ymDashedRim(
         drawOutline(
             outline = outline,
             color = color,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = sw,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
-                    floatArrayOf(dashOn.toPx(), dashOff.toPx()),
-                ),
-            ),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
         )
     }
 }
@@ -924,7 +910,7 @@ fun RankNumeral(rank: Int, size: Int = 20, modifier: Modifier = Modifier) {
 
 /** Poster with bottom scrim and optional top-left rank numeral (`.poster`). */
 @Composable
-fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null) {
+fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 4.dp, rank: Int? = null, badge: String? = null) {
     val c = IdjThemeColors
     Box(modifier.clip(RoundedCornerShape(corner)).background(c.glass)) {
         AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
