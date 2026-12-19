@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'idj_theme.dart';
 
-/// Draws a delicate round-cap hand-drawn dashed sketch rim (1:1 with SwiftUI `StrokeStyle(lineWidth: 1, lineCap: .round, dash: [5.5, 3.8])`).
+/// Draws a crisp hairline rim (Slate Marquee edition; keeps class name & params for call-site compatibility).
 class SketchRimPainter extends CustomPainter {
   final Color color;
   final double radius;
@@ -16,8 +16,8 @@ class SketchRimPainter extends CustomPainter {
 
   const SketchRimPainter({
     required this.color,
-    this.radius = 14,
-    this.strokeWidth = 1.0,
+    this.radius = 10,
+    this.strokeWidth = 0.75,
     this.dash = 5.5,
     this.gap = 3.8,
     this.circle = false,
@@ -29,29 +29,16 @@ class SketchRimPainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
+      ..strokeWidth = strokeWidth;
 
     final inset = strokeWidth / 2;
     final rect = Rect.fromLTWH(inset, inset, size.width - strokeWidth, size.height - strokeWidth);
-    final Path path = Path();
     if (circle) {
-      path.addOval(rect);
+      canvas.drawOval(rect, paint);
     } else {
       final r = math.min(radius, math.min(rect.width, rect.height) / 2);
-      path.addRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)));
+      canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)), paint);
     }
-
-    final Path dashed = Path();
-    for (final metric in path.computeMetrics()) {
-      double dist = 0;
-      while (dist < metric.length) {
-        final end = math.min(dist + dash, metric.length);
-        dashed.addPath(metric.extractPath(dist, end), Offset.zero);
-        dist += dash + gap;
-      }
-    }
-    canvas.drawPath(dashed, paint);
   }
 
   @override

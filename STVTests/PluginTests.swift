@@ -1478,4 +1478,85 @@ final class PluginTests: XCTestCase {
         let clearance = try XCTUnwrap(filtered.first { $0.name == "cf_clearance" })
         XCTAssertNil(clearance.properties?[HTTPCookiePropertyKey("StoragePartition")])
     }
+
+    @MainActor
+    func testPlayResultParsesTopLevelAndPerStreamSubtitlesWithSSRFGuard() async throws {
+        let id = "com.test.play.subtitles"
+        let src = """
+        export default {
+          async home() { return { items: [] }; },
+          async detail({ id }) { return { title: 'Test', lines: [{ name: '主线', episodes: [{ id: 'ep1', name: '第1集' }] }] }; },
+          async play({ episodeId }) {
+            return {
+              streams: [
+                {
+                  name: '1080P',
+                  url: 'https://110.42.52.12/video/1080.m3u8',
+                  format: 'hls',
+                  headers: { Referer: 'https://110.42.52.12/' },
+                  subtitles: [
+                    { url: 'https://110.42.52.12/subs/en.srt', lang: 'en', format: 'srt' },
+                    { url: 'https://110.42.52.12/subs/zh.vtt', lang: 'zh', name: '流内中文字幕', format: 'vtt' }
+                  ]
+                },
+                {
+                  name: '720P',
+                  url: 'https://110.42.52.12/video/720.m3u8',
+                  format: 'hls'
+                }
+              ],
+              subtitles: [
+                { url: 'https://110.42.52.12/subs/zh.vtt', lang: 'zh', format: 'vtt' },
+                { url: 'https://110.42.52.12/subs/ja.ass', lang: 'ja', headers: { Referer: 'https://110.42.52.12/sub' } },
+                { url: 'http://110.42.52.12/subs/insecure.vtt', lang: 'zh', format: 'vtt' },
+                { url: 'https://127.0.0.1/subs/loopback.vtt', lang: 'zh', format: 'vtt' },
+                { url: 'https://10.0.0.5/subs/private.vtt', lang: 'zh', format: 'vtt' }
+              ]
+            };
+          }
+        };
+        """
+        let manifest: [String: Any] = [
+            "schema": 1, "id": id, "name": "字幕测试", "version": "1.0.0",
+            "author": ["name": "t"], "type": "video", "adult": false, "minAppVersion": "1.5",
+            "entry": "main.js",
+            "permissions": ["http": ["example.com"]],
+            "capabilities": ["home", "detail", "play"],
+        ]
+        let bundle = try JSONSerialization.data(withJSONObject: ["manifest": manifest, "files": ["main.js": src]])
+        try PluginStore.shared.commit(try PluginInstaller.prepare(bundle: bundle, origin: "test"))
+        defer {
+            Catalog.invalidate(pluginID: id)
+            PluginStore.shared.uninstall(id)
+            PluginRuntime.unload(id)
+        }
+
+        let prov = JSVideoProvider(source: .plugin(id))
+        let series = HGSeries(source: .plugin(id), seriesId: "s1", title: "Test", cover: "")
+        let resolved = try await prov.resolve(series, HGEpisode(ep: 1, vid: "ep1", duration: 0, title: "第1集"))
+        XCTAssertEqual(resolved.streams.count, 2)
+
+        // First stream merges per-stream + top-level subtitles and deduplicates by URL (per-stream wins).
+        let s1080 = resolved.streams[0]
+        XCTAssertEqual(s1080.subtitles.map(\.url), [
+            "https://110.42.52.12/subs/en.srt",
+            "https://110.42.52.12/subs/zh.vtt",
+            "https://110.42.52.12/subs/ja.ass",
+        ])
+        XCTAssertEqual(s1080.subtitles[0].name, "English (SRT)")
+        XCTAssertEqual(s1080.subtitles[1].name, "流内中文字幕")
+        XCTAssertEqual(s1080.subtitles[2].name, "日本語 (ASS)")
+        XCTAssertEqual(s1080.subtitles[2].format, "ass")
+        XCTAssertEqual(s1080.subtitles[2].headers["Referer"], "https://110.42.52.12/sub")
+
+        // Second stream (no per-stream subtitles) still inherits valid top-level subtitles; blocked URLs are dropped.
+        let s720 = resolved.streams[1]
+        XCTAssertEqual(s720.subtitles.map(\.url), [
+            "https://110.42.52.12/subs/zh.vtt",
+            "https://110.42.52.12/subs/ja.ass",
+        ])
+        XCTAssertEqual(s720.subtitles[0].name, "简体中文 (VTT)")
+        XCTAssertEqual(s720.subtitles[0].language, "zh")
+        XCTAssertEqual(s720.subtitles[0].format, "vtt")
+    }
 }
