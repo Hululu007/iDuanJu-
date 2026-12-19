@@ -55,7 +55,7 @@ class IdjFonts {
 }
 
 /// Pixel-matched to STV/Views/Theme.swift & android/.../Theme.kt.
-/// Deep Obsidian (#0A0A0C) / Warm Paper (#F6F5F1) + Acid Lime (#C8F542 / #4F6B00) + Heart Pink (#FF5FA8).
+/// Slate Marquee × Acid Lime design system (see DESIGN.md).
 @immutable
 class IdjColors {
   final bool dark;
@@ -83,6 +83,9 @@ class IdjColors {
   final Color ambientMid;
   final Color paper;
   final Color paperInk;
+  final Color chrome;
+  final Color pill;
+  final Color ink;
 
   const IdjColors({
     required this.dark,
@@ -110,62 +113,71 @@ class IdjColors {
     required this.ambientMid,
     required this.paper,
     required this.paperInk,
+    this.chrome = const Color(0xFF0B0E11),
+    this.pill = const Color(0xFF445566),
+    this.ink = const Color(0xFFFFFFFF),
   });
 
   static const IdjColors darkPalette = IdjColors(
     dark: true,
-    bg: Color(0xFF0A0A0C),
-    surface: Color(0xFF141418),
-    elevated: Color(0xFF26272D),
-    text: Color(0xFFF4F4F6),
-    secondary: Color(0xFF9A9CA6),
-    tertiary: Color(0xA39A9CA6),
+    bg: Color(0xFF14181C),
+    surface: Color(0xFF1C2228),
+    elevated: Color(0xFF242C35),
+    text: Color(0xFFD8E0E8),
+    secondary: Color(0xFF99AABB),
+    tertiary: Color(0xFF6D8399),
     accent: Color(0xFFC8F542),
-    onAccent: Color(0xFF0A0A0C),
-    accentSoft: Color(0x26C8F542),
-    accentLine: Color(0x75C8F542),
+    onAccent: Color(0xFF0B0E11),
+    accentSoft: Color(0x24C8F542),
+    accentLine: Color(0x70C8F542),
     accentWarm: Color(0xFFF2B55C),
     favorite: Color(0xFFFF5FA8),
     ok: Color(0xFF5FD08A),
     danger: Color(0xFFFF6B6B),
-    hairline: Color(0x1AFFFFFF),
-    dockBg: Color(0xC70E0E12),
-    controlBg: Color(0xCC121216),
-    controlBgOnMedia: Color(0x8F0B0B0F),
-    sketchRim: Color(0x24FFFFFF),
+    hairline: Color(0xFF2C3440),
+    dockBg: Color(0xEB101418),
+    controlBg: Color(0xEB1C2228),
+    controlBgOnMedia: Color(0x8F0B0E11),
+    sketchRim: Color(0xFF2C3440),
     sketchRimOnMedia: Color(0x38FFFFFF),
-    ambientStart: Color(0x21C8F542),
-    ambientMid: Color(0x0B6E9130),
+    ambientStart: Color(0x1AC8F542),
+    ambientMid: Color(0x08445566),
     paper: Color(0xFFF7F1E6),
-    paperInk: Color(0xFF1A1A1A),
+    paperInk: Color(0xFF14181C),
+    chrome: Color(0xFF0B0E11),
+    pill: Color(0xFF445566),
+    ink: Color(0xFFFFFFFF),
   );
 
   static const IdjColors lightPalette = IdjColors(
     dark: false,
-    bg: Color(0xFFF6F5F1),
-    surface: Color(0xFFFFFFFF),
-    elevated: Color(0xFFEBEAE6),
-    text: Color(0xFF141416),
-    secondary: Color(0xFF64666E),
-    tertiary: Color(0xAD64666E),
+    bg: Color(0xFFFFFFFF),
+    surface: Color(0xFFEEF1F4),
+    elevated: Color(0xFFE4E9EE),
+    text: Color(0xFF2C3440),
+    secondary: Color(0xFF556677),
+    tertiary: Color(0xFF738496),
     accent: Color(0xFF4F6B00),
     onAccent: Color(0xFFFFFFFF),
     accentSoft: Color(0x1C4F6B00),
-    accentLine: Color(0x664F6B00),
+    accentLine: Color(0x5C4F6B00),
     accentWarm: Color(0xFFD58514),
-    favorite: Color(0xFFE63984),
+    favorite: Color(0xFFE03E82),
     ok: Color(0xFF1E9E57),
-    danger: Color(0xFFE5484D),
-    hairline: Color(0x22141416),
-    dockBg: Color(0xECFAF9F5),
-    controlBg: Color(0xEBFDFCF9),
-    controlBgOnMedia: Color(0x960B0B0F),
-    sketchRim: Color(0x36141416),
+    danger: Color(0xFFD93A3A),
+    hairline: Color(0xFFDDE3E9),
+    dockBg: Color(0xF0F0F3F6),
+    controlBg: Color(0xF0EEF1F4),
+    controlBgOnMedia: Color(0x960B0E11),
+    sketchRim: Color(0xFFDDE3E9),
     sketchRimOnMedia: Color(0x38FFFFFF),
-    ambientStart: Color(0x164F6B00),
-    ambientMid: Color(0x0AD5B96E),
+    ambientStart: Color(0x124F6B00),
+    ambientMid: Color(0x08C9D3DD),
     paper: Color(0xFFF7F1E6),
-    paperInk: Color(0xFF1A1A1A),
+    paperInk: Color(0xFF14181C),
+    chrome: Color(0xFFF6F8FA),
+    pill: Color(0xFFC9D3DD),
+    ink: Color(0xFF14181C),
   );
 }
 

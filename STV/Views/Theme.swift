@@ -108,64 +108,67 @@ extension EnvironmentValues {
     }
 }
 
-/// Unified app palette (Obsidian / Warm Paper + Acid Lime / Olive + Heart Pink), shared across both
-/// Obsidian Doodle and Liquid Glass surface modes so switching glass never strips the Doodle brand identity.
+/// Unified app palette — Slate Marquee × Acid Lime (DESIGN.md), shared across both
+/// flat Obsidian/Slate and Liquid Glass surface modes.
 /// Screens that must stay dark (player, image viewer, manga reader) scope `.stvLocalColorScheme(.dark)` to their
 /// own subtree + leaf hosting controller, so underlying NavigationStack pages stay in the user's light/dark theme.
 enum STVTheme {
     static var isLiquidGlass: Bool { AppThemeStore.currentVisualTheme == .liquidGlass }
 
-    static let bg = adaptive(light: (0.965, 0.961, 0.945), dark: (0.039, 0.039, 0.047))
-    static let surface = adaptive(light: (1, 1, 1), dark: (0.078, 0.078, 0.094))
-    static let elevated = adaptive(light: (0.922, 0.918, 0.902), dark: (0.149, 0.153, 0.176))
-    static let text = adaptive(light: (0.078, 0.078, 0.086), dark: (0.957, 0.957, 0.965))
-    static let secondary = adaptive(light: (0.392, 0.400, 0.431), dark: (0.604, 0.612, 0.651))
+    static let chrome = rgba(light: (246, 248, 250, 1), dark: (11, 14, 17, 1))
+    static let bg = rgba(light: (255, 255, 255, 1), dark: (20, 24, 28, 1))
+    static let surface = rgba(light: (238, 241, 244, 1), dark: (28, 34, 40, 1))
+    static let elevated = rgba(light: (228, 233, 238, 1), dark: (36, 44, 53, 1))
+    static let pill = rgba(light: (201, 211, 221, 1), dark: (68, 85, 102, 1))
+    static let ink = rgba(light: (20, 24, 28, 1), dark: (255, 255, 255, 1))
+    static let text = rgba(light: (44, 52, 64, 1), dark: (216, 224, 232, 1))
+    static let secondary = rgba(light: (85, 102, 119, 1), dark: (153, 170, 187, 1))
     static let accent = adaptive(light: (0.310, 0.420, 0.000), dark: (0.784, 0.961, 0.259))
     static let accentWarm = adaptive(light: (0.835, 0.522, 0.078), dark: (0.949, 0.710, 0.361))
 
-    // MARK: Unified editorial tokens (shared with Yimeng Music palette — crisp obsidian/cream + acid lime/olive)
+    // MARK: Unified Slate Marquee tokens (synced with Android Theme.kt & Desktop idj_theme.dart)
     /// Third-level text: dimension labels, hints, timestamps.
-    static let tertiary = rgba(light: (100, 102, 110, 0.68), dark: (154, 156, 166, 0.64))
+    static let tertiary = rgba(light: (115, 132, 150, 1), dark: (109, 131, 153, 1))
     /// Unselected control ground (chips, segmented track, round buttons).
-    static let glass = rgba(light: (20, 20, 22, 0.055), dark: (255, 255, 255, 0.07))
-    static let glassBorder = rgba(light: (20, 20, 22, 0.11), dark: (255, 255, 255, 0.13))
+    static let glass = rgba(light: (20, 24, 28, 0.055), dark: (255, 255, 255, 0.08))
+    static let glassBorder = rgba(light: (20, 24, 28, 0.11), dark: (255, 255, 255, 0.12))
     /// 1 px separators between rows / around the segmented track.
-    static let hairline = rgba(light: (20, 20, 22, 0.09), dark: (255, 255, 255, 0.10))
-    static let accentSoft = rgba(light: (79, 107, 0, 0.11), dark: (200, 245, 66, 0.15))
+    static let hairline = rgba(light: (221, 227, 233, 1), dark: (44, 52, 64, 1))
+    static let accentSoft = rgba(light: (79, 107, 0, 0.11), dark: (200, 245, 66, 0.14))
     static let accentLine = rgba(light: (79, 107, 0, 0.36), dark: (200, 245, 66, 0.44))
     /// Text / icon on a solid accent fill.
-    static let onAccent = rgba(light: (255, 255, 255, 1), dark: (10, 10, 12, 1))
-    static let warmSoft = rgba(light: (213, 133, 20, 0.12), dark: (242, 181, 92, 0.15))
+    static let onAccent = rgba(light: (255, 255, 255, 1), dark: (11, 14, 17, 1))
+    static let warmSoft = rgba(light: (213, 133, 20, 0.12), dark: (242, 181, 92, 0.14))
     static let ok = rgba(light: (30, 158, 87, 1), dark: (95, 208, 138, 1))
     static let okSoft = rgba(light: (30, 158, 87, 0.12), dark: (95, 208, 138, 0.14))
-    /// Cards: crisp obsidian translucency in dark, warm white + subtle rim in light.
-    static let card = rgba(light: (255, 255, 255, 1), dark: (255, 255, 255, 0.055))
-    static let cardBorder = rgba(light: (20, 20, 22, 0.09), dark: (255, 255, 255, 0.11))
+    /// Flat cards separated by hairlines (Slate Marquee).
+    static let card = rgba(light: (255, 255, 255, 1), dark: (28, 34, 40, 1))
+    static let cardBorder = rgba(light: (221, 227, 233, 1), dark: (44, 52, 64, 1))
     /// Selected thumb of the segmented control and neutral ("全部") chips.
-    static let thumb = rgba(light: (255, 255, 255, 1), dark: (255, 255, 255, 0.16))
-    /// Floating bars (tab bar, sticky filter, play bar) under the blur.
-    static let bar = rgba(light: (246, 245, 241, 0.84), dark: (16, 16, 20, 0.78))
-    static let sheet = rgba(light: (246, 245, 241, 1), dark: (20, 20, 24, 1))
-    static let rail = rgba(light: (20, 20, 22, 0.035), dark: (255, 255, 255, 0.04))
+    static let thumb = rgba(light: (201, 211, 221, 1), dark: (68, 85, 102, 1))
+    /// Floating bars (tab bar, sticky filter, play bar).
+    static let bar = rgba(light: (240, 243, 246, 0.94), dark: (16, 20, 24, 0.92))
+    static let sheet = rgba(light: (255, 255, 255, 1), dark: (20, 24, 28, 1))
+    static let rail = rgba(light: (246, 248, 250, 1), dark: (11, 14, 17, 1))
     static let gold = rgba(light: (219, 154, 0, 1), dark: (255, 199, 64, 1))
     static let silver = rgba(light: (135, 147, 173, 1), dark: (199, 209, 230, 1))
     static let bronze = rgba(light: (197, 115, 58, 1), dark: (219, 140, 82, 1))
-    /// Pinned headers: page colour at 82 % under the blur.
-    static let pin = rgba(light: (246, 245, 241, 0.84), dark: (10, 10, 12, 0.82))
-    static let dim = rgba(light: (20, 20, 22, 0.34), dark: (0, 0, 0, 0.56))
-    /// Card / thumb shadows only exist in light mode (dark relies on borders).
-    static let shadowSoft = rgba(light: (20, 20, 22, 0.06), dark: (0, 0, 0, 0))
-    static let shadowThumb = rgba(light: (20, 20, 22, 0.10), dark: (0, 0, 0, 0))
-    static let barShadow = rgba(light: (20, 20, 22, 0.12), dark: (0, 0, 0, 0.34))
-    /// Top-of-page ambient glow (subtle editorial lime/olive tint on obsidian & warm cream).
-    static let ambientWarm = [rgba(light: (79, 107, 0, 0.09), dark: (200, 245, 66, 0.14)),
-                              rgba(light: (213, 185, 110, 0.05), dark: (110, 145, 48, 0.05))]
-    static let ambientCool = [rgba(light: (79, 107, 0, 0.08), dark: (160, 210, 80, 0.12)),
-                              rgba(light: (79, 107, 0, 0.03), dark: (70, 100, 50, 0.04))]
-    /// Yimeng heart pink for favorites and destructive badges.
-    static let favorite = rgba(light: (230, 57, 132, 1), dark: (255, 95, 168, 1))
-    static let favoriteSoft = rgba(light: (230, 57, 132, 0.11), dark: (255, 95, 168, 0.17))
-    static let favoriteLine = rgba(light: (230, 57, 132, 0.32), dark: (255, 95, 168, 0.42))
+    /// Pinned headers: chrome colour.
+    static let pin = rgba(light: (246, 248, 250, 0.94), dark: (11, 14, 17, 0.92))
+    static let dim = rgba(light: (20, 24, 28, 0.34), dark: (0, 0, 0, 0.56))
+    /// Card / thumb shadows only exist in light mode (dark relies on hairlines & rims).
+    static let shadowSoft = rgba(light: (20, 24, 28, 0.06), dark: (0, 0, 0, 0))
+    static let shadowThumb = rgba(light: (20, 24, 28, 0.10), dark: (0, 0, 0, 0))
+    static let barShadow = rgba(light: (20, 24, 28, 0.10), dark: (0, 0, 0, 0.34))
+    /// Subtle top-of-page ambient tint.
+    static let ambientWarm = [rgba(light: (79, 107, 0, 0.07), dark: (200, 245, 66, 0.10)),
+                              rgba(light: (201, 211, 221, 0.04), dark: (68, 85, 102, 0.04))]
+    static let ambientCool = [rgba(light: (201, 211, 221, 0.06), dark: (68, 85, 102, 0.08)),
+                              rgba(light: (238, 241, 244, 0.03), dark: (28, 34, 40, 0.04))]
+    /// Heart pink for favorites and destructive badges.
+    static let favorite = rgba(light: (224, 62, 130, 1), dark: (255, 95, 168, 1))
+    static let favoriteSoft = rgba(light: (224, 62, 130, 0.11), dark: (255, 95, 168, 0.17))
+    static let favoriteLine = rgba(light: (224, 62, 130, 0.32), dark: (255, 95, 168, 0.42))
     static func rankColor(_ r: Int) -> Color { r == 1 ? gold : r == 2 ? silver : r == 3 ? bronze : tertiary }
 
     private static func adaptive(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
