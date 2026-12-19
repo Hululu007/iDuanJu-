@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :core:test --tests 'app.iduanju.core.plugin.SiteCFTest' --tests 'app.iduanju.core.history.WatchHistoryTextTest' --stacktrace
+          ./gradlew :core:test --tests 'app.iduanju.core.plugin.SiteCFTest' --tests 'app.iduanju.core.PluginCloudflareTest' --tests 'app.iduanju.core.history.WatchHistoryTextTest' --stacktrace
 
       - name: Gate 2 — compile app module (no APK)
         working-directory: android

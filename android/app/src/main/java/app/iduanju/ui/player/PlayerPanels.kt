@@ -131,7 +131,7 @@ internal fun BoxScope.PanelHost(
                 label = "playerPanelSwitch",
             ) { activePanel ->
                 val scrollable = activePanel != PlayerPanel.Episodes &&
-                    activePanel != PlayerPanel.Channels && activePanel != PlayerPanel.Guide
+                    activePanel != PlayerPanel.Channels
                 Column((if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier).fillMaxWidth()) {
                     when (activePanel) {
                         PlayerPanel.Episodes -> EpisodesPanel(session, onPick = { session.select(it); ui.panel = null }, onSeason = { ui.panel = null; onSwitchSeries(it) })
@@ -141,7 +141,6 @@ internal fun BoxScope.PanelHost(
                         PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onCopyTitle)
                         PlayerPanel.Danmaku -> DanmakuSettingsSheet(pc = IdjDarkColors, onDismiss = { ui.panel = null }, onReset = { session.hint = "弹幕设置已重置" })
                         PlayerPanel.Channels -> ChannelList(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { session.select(it) }
-                        PlayerPanel.Guide -> GuidePanel(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { ui.panel = null }
                         null -> Unit
                     }
                 }
@@ -152,7 +151,7 @@ internal fun BoxScope.PanelHost(
 
 private fun panelName(p: PlayerPanel?): String = when (p) {
     PlayerPanel.Episodes -> "选集"; PlayerPanel.Speed -> "倍速"; PlayerPanel.Quality -> "画质"; PlayerPanel.Tracks -> "音轨字幕"
-    PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; PlayerPanel.Guide -> "节目单"; null -> ""
+    PlayerPanel.More -> "更多设置"; PlayerPanel.Danmaku -> "弹幕设置"; PlayerPanel.Channels -> "频道"; null -> ""
 }
 
 @Composable
@@ -230,26 +229,10 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
         },
     ) { list ->
         val grid = rememberLazyGridState(initialFirstVisibleItemIndex = list.indexOf(current).coerceAtLeast(0))
-        // Episode titles from file-name sources (玩偶「[15.21GB] 【极限2026】…」) need wider cells than 96 dp.
-        val veryLong = EpisodeNames.veryLongTitles(eps)
-        val long = EpisodeNames.longTitles(eps)
-        val cellWidth = when {
-            !textual -> 52.dp
-            veryLong -> 220.dp
-            long -> 140.dp
-            else -> 96.dp
-        }
-        val cellLines = when {
-            !textual -> 1
-            veryLong -> 4
-            long -> 3
-            else -> 2
-        }
-        LazyVerticalGrid(GridCells.Adaptive(cellWidth), Modifier.fillMaxWidth().padding(top = 12.dp), state = grid,
+        LazyVerticalGrid(if (textual) GridCells.Adaptive(96.dp) else GridCells.Adaptive(52.dp), Modifier.fillMaxWidth().padding(top = 12.dp), state = grid,
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(list, key = { it }) { i ->
                 val ep = eps.getOrNull(i) ?: return@items
-                // 我们的超长集名分栏（maxLines = cellLines）与上游 1.0.11 的重排动画（animateItem）合并保留。
                 EpisodeCell(
                     EpisodeNames.cell(ep, textual),
                     i == current,
@@ -259,7 +242,6 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
                     textual,
                     IdjDarkColors,
                     label = EpisodeNames.full(ep),
-                    maxLines = cellLines,
                 ) { onPick(i) }
             }
         }

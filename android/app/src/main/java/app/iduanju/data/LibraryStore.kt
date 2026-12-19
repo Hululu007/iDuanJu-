@@ -20,7 +20,7 @@ data class WatchProgress(
     val episodeTitle: String = "", val episodeGroup: String = "",
 ) {
     val fraction: Float get() = if (duration > 0) (seconds / duration).toFloat().coerceIn(0f, 1f) else 0f
-    val isLive: Boolean get() = seriesId.startsWith("tvl:")
+    val isLive: Boolean get() = seriesId.startsWith("tvl:") || (episodeTitle.isNotEmpty() && duration <= 0.0 && seconds <= 0.0)
 
     /** True when we know a real title (cloud history often only carries a snowflake id). */
     val hasTitle: Boolean get() = app.iduanju.core.history.WatchHistoryText.cleanTitle(title, seriesId).isNotEmpty()
@@ -30,7 +30,6 @@ data class WatchProgress(
 
     /** Missing title or cover → worth one best-effort detail lookup. */
     val needsMeta: Boolean get() = !hasTitle || cover.isBlank()
-
     val resumeLabel: String get() = when {
         isLive && episodeTitle.isNotEmpty() -> "直播 · $episodeTitle"
         isLive -> "直播"

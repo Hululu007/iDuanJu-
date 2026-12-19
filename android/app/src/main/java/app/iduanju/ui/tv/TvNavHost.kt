@@ -22,7 +22,6 @@ import app.iduanju.ui.tv.player.TvPlayerScreen
 import app.iduanju.ui.tv.search.TvSearchScreen
 import app.iduanju.ui.tv.sources.TvSourcesScreen
 import app.iduanju.ui.tv.sync.TvSyncScreen
-import app.iduanju.ui.tv.tvbox.TvTvBoxScreen
 
 private const val PLAYER_LINE_ARG = "line"
 
@@ -50,7 +49,6 @@ fun TvNavHost(nav: NavHostController, modifier: Modifier = Modifier) {
         popExitTransition = { if (legacy || isTabSwitch()) androidx.compose.animation.ExitTransition.None else fadeOut(tween(TRANSITION_MS)) },
     ) {
         composable(TvRoutes.HOME) { TvHomeScreen() }
-        composable(TvRoutes.TVBOX) { TvTvBoxScreen() }
         composable(TvRoutes.SEARCH) { TvSearchScreen() }
         composable(TvRoutes.DISCOVER) { TvDiscoverScreen() }
         composable(TvRoutes.MINE) { TvMineScreen() }

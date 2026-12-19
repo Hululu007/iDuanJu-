@@ -5,7 +5,7 @@
 use super::doc::SyncDoc;
 use super::view::project_portable;
 use crate::library::LibraryStore;
-use crate::models::{AppSettings, HomeFolderConfig, InstalledPlugin, MacCmsSite};
+use crate::models::{AppSettings, HomeFolderConfig, InstalledPlugin};
 use crate::plugin_runtime::load_plugin_cookies;
 use crate::telegram::models::TgChannel;
 use serde_json::{json, Map, Value};
@@ -22,7 +22,6 @@ pub fn desktop_fragment(store: &LibraryStore) -> Value {
     json!({
         "homePrefs": home_prefs(settings),
         "adultUnlocked": settings.show_adult,
-        "cmsSites": store.state.maccms_sites.iter().map(cms_site).collect::<Vec<_>>(),
         "pluginSubscriptions": store
             .state
             .subscriptions
@@ -46,11 +45,11 @@ pub fn local_view(store: &LibraryStore) -> SyncDoc {
 
 fn home_prefs(s: &AppSettings) -> Value {
     json!({
-        "showTVBoxTab": s.enable_tvbox,
-        "enableCMS": s.enable_maccms,
         "homeOrder": s.home_source_order,
         "homeHidden": s.hidden_home_sources,
         "homeAliases": s.home_aliases.iter().collect::<BTreeMap<_, _>>(),
+        "bottomTabOrder": s.bottom_tab_order,
+        "bottomTabLabels": s.bottom_tab_labels,
         "pinnedSearchSources": s.pinned_search_sources,
         "homeFolders": s.home_folders.iter().map(home_folder).collect::<Vec<_>>(),
     })
@@ -66,20 +65,6 @@ fn home_folder(f: &HomeFolderConfig) -> Value {
     });
     if let (Some(obj), Some(last)) = (item.as_object_mut(), &f.last_active_key) {
         obj.insert("lastActiveKey".into(), json!(last));
-    }
-    item
-}
-
-fn cms_site(s: &MacCmsSite) -> Value {
-    let mut item = json!({
-        "key": s.key,
-        "name": s.name,
-        "api": s.api,
-        "adult": s.adult,
-        "enabled": s.enabled
-    });
-    if let (Some(obj), Some(origin)) = (item.as_object_mut(), &s.origin) {
-        obj.insert("origin".into(), json!(origin));
     }
     item
 }

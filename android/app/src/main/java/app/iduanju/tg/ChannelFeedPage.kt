@@ -104,7 +104,7 @@ fun ChannelFeedPage(onPlay: (String) -> Unit) {
     val app = IdjApp.instance
     val store = app.tg
     val td = app.tdlib
-    val adult = app.cms.adultUnlocked
+    val adult = app.settings.adultUnlocked
     val go = LocalNavigate.current
     val scope = rememberCoroutineScope()
     var only by rememberSaveable { mutableStateOf<String?>(null) }

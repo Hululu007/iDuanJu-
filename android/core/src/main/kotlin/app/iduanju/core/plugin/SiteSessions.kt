@@ -206,6 +206,9 @@ object SiteSessions {
     /** User asked to try again anyway (e.g. after switching network). */
     fun clearHealth(host: String) { health.remove(rootDomain(host)); persist() }
 
+    /** Upstream `SiteVerifyHost.clearCooldown()` without a host: forget every "wall cannot be passed" mark. */
+    fun clearAllHealth() { health.clear(); persist() }
+
     fun markBrowserOnly(host: String) {
         ensureLoaded()
         val key = rootDomain(host)

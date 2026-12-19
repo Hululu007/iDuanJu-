@@ -14,6 +14,13 @@ enum RootTabNavVisibility {
     }
 }
 
+extension Notification.Name {
+    /// Posted whenever the native bottom Dock / TabBar expands (scroll-to-top, tap minimized Dock,
+    /// bottom accessory expanding, returning to root, or dismissing full-screen audio player)
+    /// so collapsible top headers stay in lockstep with the bottom bar.
+    static let stvDockDidExpand = Notification.Name("stv.dock.didExpand")
+}
+
 private struct RootTabActiveKey: EnvironmentKey { static let defaultValue = true }
 extension EnvironmentValues {
     var rootTabActive: Bool {
@@ -27,8 +34,10 @@ extension EnvironmentValues {
 struct RootTabView: View {
     struct TabItem: Identifiable, Equatable {
         let id: Int
+        let key: String
         let title: String
         let symbol: String
+        let glyph: YMTabGlyph?
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -45,31 +54,58 @@ struct RootTabView: View {
     @State private var paths = [NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath(), NavigationPath()]
     @State private var atRoot = Array(repeating: true, count: 7)
     @State private var scrollTopTick = Array(repeating: 0, count: 7)
+    @State private var forceExpandDock = false
+    @State private var forceExpandDockTask: Task<Void, Never>?
     @State private var musicDragProgress: CGFloat = 0
+    @State private var stableViewportSize: CGSize = .zero
     @Namespace private var musicPlayerNS
 
-    static let tvboxTabId = 1
     static let musicTabId = 3
     static let profileTabId = 4
     static let searchTabId = 5
     static let novelTabId = 6
 
-    static func visibleItems(showTVBox: Bool = false, showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
-        var list: [TabItem] = [
-            TabItem(id: 0, title: "首页", symbol: "house.fill"),
+    static func defaultTitle(for key: String) -> String {
+        switch key {
+        case "home": return "首页"
+        case "discover": return "找剧"
+        case "music": return "音乐"
+        case "novel": return "小说"
+        case "profile": return "我的"
+        default: return key
+        }
+    }
+
+    static func visibleItems(
+        showMusic: Bool,
+        showNovel: Bool = true,
+        order: [String],
+        labels: [String: String]
+    ) -> [TabItem] {
+        let catalog: [String: (id: Int, title: String, symbol: String, glyph: YMTabGlyph?)] = [
+            "home": (0, "首页", "house.fill", .home),
+            "discover": (2, "找剧", "square.grid.2x2.fill", .discover),
+            "music": (musicTabId, "音乐", "music.note", .music),
+            "novel": (novelTabId, "小说", "book.closed.fill", nil),
+            "profile": (profileTabId, "我的", "person.crop.circle.fill", .profile),
         ]
-        if showTVBox {
-            list.append(TabItem(id: tvboxTabId, title: "TVBox", symbol: "tv.fill"))
+        let orderedKeys = SourceGate.orderedBottomTabKeys(showMusic: showMusic, showNovel: showNovel, savedOrder: order)
+        return orderedKeys.compactMap { key in
+            guard let spec = catalog[key] else { return nil }
+            let title = SourceGate.bottomTabDisplayTitle(for: key, defaultTitle: spec.title, labels: labels)
+            return TabItem(id: spec.id, key: key, title: title, symbol: spec.symbol, glyph: spec.glyph)
         }
-        list.append(TabItem(id: 2, title: "找剧", symbol: "square.grid.2x2.fill"))
-        if showMusic {
-            list.append(TabItem(id: musicTabId, title: "音乐", symbol: "music.note"))
-        }
-        if showNovel {
-            list.append(TabItem(id: novelTabId, title: "小说", symbol: "book.closed.fill"))
-        }
-        list.append(TabItem(id: profileTabId, title: "我的", symbol: "person.crop.circle.fill"))
-        return list
+    }
+
+    @MainActor
+    static func visibleItems(showMusic: Bool, showNovel: Bool = true) -> [TabItem] {
+        let gate = SourceGate.shared
+        return visibleItems(
+            showMusic: showMusic,
+            showNovel: showNovel,
+            order: gate.bottomTabOrder,
+            labels: gate.bottomTabLabels
+        )
     }
 
     init() {
@@ -88,10 +124,31 @@ struct RootTabView: View {
         _previousTab = State(initialValue: initial)
         _mountedTabs = State(initialValue: [initial])
     }
+    private func updateStableViewportSize(_ size: CGSize) {
+        guard size.width > 1, size.height > 1 else { return }
+        if abs(stableViewportSize.width - size.width) > 0.5 || abs(stableViewportSize.height - size.height) > 0.5 {
+            stableViewportSize = size
+        }
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let metrics = LayoutMetrics(width: geo.size.width, height: geo.size.height)
-            let navItems = Self.visibleItems(showTVBox: gate.showTVBoxTab, showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
+        ZStack {
+            // Measure window viewport ignoring software keyboard so opening the keyboard never collapses
+            // `LayoutMetrics.height` below 740 pt and shrinks titles/cards/spacing on standard iPhones.
+            GeometryReader { stableGeo in
+                let measured = stableGeo.size
+                Color.clear
+                    .onAppear { updateStableViewportSize(measured) }
+                    .compatOnChange(of: measured) { updateStableViewportSize($0) }
+            }
+            .ignoresSafeArea(.keyboard)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            GeometryReader { geo in
+                let viewport = LayoutMetrics.resolveViewportSize(stable: stableViewportSize, fallback: geo.size)
+                let metrics = LayoutMetrics(width: viewport.width, height: viewport.height)
+            let navItems = Self.visibleItems(showMusic: gate.showMusicTab, showNovel: gate.showNovelTab)
             let useNativeLiquidTabBar: Bool = {
                 #if compiler(>=6.2)
                 if #available(iOS 26.0, *) {
@@ -184,16 +241,17 @@ struct RootTabView: View {
                         mountedTabs.insert(next)
                     }
                     .compatOnChange(of: musicPlayer.showFullPlayer) { open in
-                        if open { musicDragProgress = 0 }
+                        if open {
+                            musicDragProgress = 0
+                        } else {
+                            NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+                        }
                     }
                     .compatOnChange(of: gate.showMusicTab) { on in
                         if !on && tab == Self.musicTabId { tab = 0 }
                     }
                     .compatOnChange(of: gate.showNovelTab) { on in
                         if !on && tab == Self.novelTabId { tab = 0 }
-                    }
-                    .compatOnChange(of: gate.showTVBoxTab) { on in
-                        if !on && tab == Self.tvboxTabId { tab = 0 }
                     }
                     .compatOnChange(of: colorScheme) { _ in
                         StatusBarGate.shared.refreshAppearance()
@@ -237,6 +295,7 @@ struct RootTabView: View {
             }
             .environment(\.layoutMetrics, metrics)
             .animation(DS.motion(DS.continuityExpand, reduce: reduceMotion), value: playerExpanded)
+            }
         }
         .onAppear {
             Router.handler = { r in paths[tab].append(r) }
@@ -272,6 +331,17 @@ struct RootTabView: View {
         }
     }
 
+    private func triggerDockExpand() {
+        NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+        forceExpandDockTask?.cancel()
+        if !forceExpandDock { forceExpandDock = true }
+        forceExpandDockTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            guard !Task.isCancelled else { return }
+            forceExpandDock = false
+        }
+    }
+
     /// Re-selecting the active tab pops back to root first; when already at root, smoothly scrolls to top (#122).
     private func handleTabReselect(_ idx: Int) {
         guard idx == tab, paths.indices.contains(idx) else { return }
@@ -279,6 +349,7 @@ struct RootTabView: View {
             paths[idx] = NavigationPath()
         } else {
             scrollTopTick[idx] += 1
+            triggerDockExpand()
         }
     }
 
@@ -288,9 +359,6 @@ struct RootTabView: View {
         ZStack {
             let railInset: CGFloat = metrics.useRail ? metrics.railWidth : 0
             tabSlot(0, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { HomeView() }
-            if gate.showTVBoxTab {
-                tabSlot(Self.tvboxTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { TVBoxHubView() }
-            }
             tabSlot(2, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { CategoryView() }
             if gate.showMusicTab {
                 tabSlot(Self.musicTabId, reserveBottomBar: !metrics.useRail, leadingRail: railInset) { MusicHomeView(isRootTab: true) }
@@ -321,15 +389,17 @@ struct RootTabView: View {
         let showMusicMini = !showNovelMini && musicPlayer.shouldShowGlobalMiniBar && !playerExpanded
         let hasAccessory = showNovelMini || showMusicMini
 
+        let navOrderToken = navItems.map { String($0.id) }.joined(separator: ",")
+
         TabView(selection: selectionBinding) {
             ForEach(navItems) { item in
                 Tab(item.title, systemImage: item.symbol, value: item.id) {
-                    nativeTabStack(item.id)
+                    nativeTabStack(item.id, hasAccessory: hasAccessory, rebindToken: navOrderToken)
                 }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(forceExpandDock ? .never : .onScrollDown)
         .modifier(NativeLiquidTabAccessoryModifier(
             isEnabled: hasAccessory,
             showNovelMini: showNovelMini,
@@ -339,7 +409,7 @@ struct RootTabView: View {
 
     @available(iOS 26.0, *)
     @ViewBuilder
-    private func nativeTabStack(_ idx: Int) -> some View {
+    private func nativeTabStack(_ idx: Int, hasAccessory: Bool, rebindToken: String) -> some View {
         let active = tab == idx
         Stack(
             path: $paths[idx],
@@ -348,13 +418,20 @@ struct RootTabView: View {
             reserveBottomBar: false,
             leadingRail: 0,
             scrollTopTick: scrollTopTick[idx],
+            rebindToken: rebindToken,
+            isForceExpandDock: forceExpandDock,
             onAtRootChange: { isAtRoot in
                 if atRoot[idx] != isAtRoot { atRoot[idx] = isAtRoot }
+            },
+            onForceExpandDock: {
+                triggerDockExpand()
             }
         ) {
             nativeTabRootContent(idx)
         }
         .environment(\.rootTabActive, active)
+        .environment(\.usesNativeLiquidTabBar, true)
+        .environment(\.nativeTabBottomAccessoryActive, hasAccessory)
     }
 
     @available(iOS 26.0, *)
@@ -362,7 +439,6 @@ struct RootTabView: View {
     private func nativeTabRootContent(_ idx: Int) -> some View {
         switch idx {
         case 0: HomeView()
-        case Self.tvboxTabId: TVBoxHubView()
         case 2: CategoryView()
         case Self.musicTabId: MusicHomeView(isRootTab: true)
         case Self.novelTabId: NovelHomeView(embedded: false)
@@ -423,11 +499,28 @@ private struct NativeLiquidTabAccessoryModifier: ViewModifier {
 
     @ViewBuilder
     private var accessoryContent: some View {
-        if showNovelMini {
-            NovelAudioMiniPlayerBar(embeddedInTabAccessory: true)
-        } else {
-            MusicMiniPlayerBar(playerNS: musicPlayerNS, embeddedInTabAccessory: true)
+        TabAccessoryPlacementMonitor {
+            if showNovelMini {
+                NovelAudioMiniPlayerBar(embeddedInTabAccessory: true)
+            } else {
+                MusicMiniPlayerBar(playerNS: musicPlayerNS, embeddedInTabAccessory: true)
+            }
         }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct TabAccessoryPlacementMonitor<Content: View>: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .compatOnChange(of: placement) { next in
+                if next == .expanded {
+                    NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+                }
+            }
     }
 }
 #endif
@@ -454,7 +547,10 @@ private struct Stack<V: View>: View {
     var reserveBottomBar: Bool = true
     var leadingRail: CGFloat = 0
     var scrollTopTick: Int = 0
+    var rebindToken: String = ""
+    var isForceExpandDock: Bool = false
     var onAtRootChange: (Bool) -> Void = { _ in }
+    var onForceExpandDock: () -> Void = {}
     @ViewBuilder var content: V
     @Namespace private var ns
     var body: some View {
@@ -474,7 +570,10 @@ private struct Stack<V: View>: View {
                         isActive: isActive,
                         pathIsEmpty: path.isEmpty,
                         scrollTopTick: scrollTopTick,
+                        rebindToken: rebindToken,
+                        isForceExpandDock: isForceExpandDock,
                         onAtRootChange: onAtRootChange,
+                        onForceExpandDock: onForceExpandDock,
                         onHealStalePath: {
                             if !path.isEmpty { path = NavigationPath() }
                         }
@@ -494,14 +593,20 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
     let isActive: Bool
     let pathIsEmpty: Bool
     let scrollTopTick: Int
+    let rebindToken: String
+    let isForceExpandDock: Bool
     let onAtRootChange: (Bool) -> Void
+    let onForceExpandDock: () -> Void
     let onHealStalePath: () -> Void
 
     func makeUIViewController(context: Context) -> ObserverVC {
         let vc = ObserverVC()
         vc.pathIsEmpty = pathIsEmpty
         vc.lastScrollTopTick = scrollTopTick
+        vc.lastRebindToken = rebindToken
+        vc.isForceExpandDock = isForceExpandDock
         vc.onAtRootChange = onAtRootChange
+        vc.onForceExpandDock = onForceExpandDock
         vc.onHealStalePath = onHealStalePath
         return vc
     }
@@ -509,14 +614,27 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: ObserverVC, context: Context) {
         let becameActive = !vc.wasActive && isActive
         let shouldScrollTop = isActive && scrollTopTick != vc.lastScrollTopTick
+        let tabsReordered = !rebindToken.isEmpty && rebindToken != vc.lastRebindToken
         vc.wasActive = isActive
         vc.pathIsEmpty = pathIsEmpty
         vc.lastScrollTopTick = scrollTopTick
+        vc.lastRebindToken = rebindToken
+        vc.isForceExpandDock = isForceExpandDock
         vc.onAtRootChange = onAtRootChange
+        vc.onForceExpandDock = onForceExpandDock
         vc.onHealStalePath = onHealStalePath
-        if becameActive || (isActive && !pathIsEmpty) {
+        if becameActive || (isActive && !pathIsEmpty) || (isActive && tabsReordered) {
             DispatchQueue.main.async { [weak vc] in
-                vc?.syncDepth(allowHeal: becameActive)
+                vc?.syncDepth(allowHeal: becameActive || tabsReordered)
+                if tabsReordered {
+                    vc?.bindInnerVerticalScrollView(force: true)
+                }
+            }
+            if tabsReordered {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak vc] in
+                    vc?.syncDepth(allowHeal: true)
+                    vc?.bindInnerVerticalScrollView(force: true)
+                }
             }
         }
         if shouldScrollTop {
@@ -526,13 +644,300 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         }
     }
 
-    final class ObserverVC: UIViewController {
+    final class ObserverVC: UIViewController, UIGestureRecognizerDelegate {
         var wasActive = false
         var pathIsEmpty = true
         var lastScrollTopTick = 0
+        var lastRebindToken = ""
+        var isForceExpandDock = false
         var onAtRootChange: ((Bool) -> Void)?
+        var onForceExpandDock: (() -> Void)?
         var onHealStalePath: (() -> Void)?
         private var fgObserver: NSObjectProtocol?
+        private weak var attachedHostView: UIView?
+        private var scrollTouchProbe: UIPanGestureRecognizer?
+        private weak var attachedTabBar: UITabBar?
+        private var tabBarTapProbe: UITapGestureRecognizer?
+        private weak var trackedDockScrollView: UIScrollView?
+        private var dockOffsetObs: NSKeyValueObservation?
+        private var didScrollAwayFromTop = false
+        private var expandWorkItem: DispatchWorkItem?
+        private var didLeaveRootViaPush = false
+        private var needsPostPopRearm = false
+        private var rearmWorkItem: DispatchWorkItem?
+        private var rearmSettleWorkItem: DispatchWorkItem?
+
+        private func rootHostVC() -> UIViewController? {
+            if let nav = navigationController {
+                guard let rootVC = nav.viewControllers.first, nav.topViewController === rootVC else { return nil }
+                return rootVC
+            }
+            return parent
+        }
+
+        private func isEligibleInnerVerticalScrollView(_ sv: UIScrollView, in window: UIWindow) -> Bool {
+            guard sv.window === window, !sv.isHidden, sv.alpha > 0.01, sv.isScrollEnabled else { return false }
+            if sv.isPagingEnabled && sv.contentSize.width > sv.bounds.width + 10 { return false }
+            if sv.alwaysBounceHorizontal && !sv.alwaysBounceVertical { return false }
+            if sv.contentSize.width > sv.bounds.width + 20 && sv.contentSize.height <= sv.bounds.height + 2 { return false }
+            let frame = sv.convert(sv.bounds, to: window)
+            let vis = frame.intersection(window.bounds)
+            guard !vis.isNull, vis.width >= 140, vis.height >= 180 else { return false }
+            // Must be horizontally centered on screen (excludes off-screen adjacent pager cells).
+            guard frame.midX >= window.bounds.minX - 4 && frame.midX <= window.bounds.maxX + 4 else { return false }
+            return true
+        }
+
+        private func installTouchProbeIfNeeded() {
+            guard #available(iOS 26.0, *), let tbc = tabBarController else { return }
+            if attachedTabBar !== tbc.tabBar || tabBarTapProbe == nil {
+                if let oldBar = attachedTabBar, let oldTap = tabBarTapProbe {
+                    oldBar.removeGestureRecognizer(oldTap)
+                }
+                let tap = UITapGestureRecognizer(target: self, action: #selector(handleTabBarTapProbe(_:)))
+                tap.cancelsTouchesInView = false
+                tap.delaysTouchesBegan = false
+                tap.delaysTouchesEnded = false
+                tap.delegate = self
+                tbc.tabBar.addGestureRecognizer(tap)
+                attachedTabBar = tbc.tabBar
+                tabBarTapProbe = tap
+            }
+            guard let hostView = rootHostVC()?.view else { return }
+            if attachedHostView === hostView, scrollTouchProbe != nil { return }
+            if let oldView = attachedHostView, let oldProbe = scrollTouchProbe {
+                oldView.removeGestureRecognizer(oldProbe)
+            }
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleScrollTouchProbe(_:)))
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = self
+            hostView.addGestureRecognizer(pan)
+            attachedHostView = hostView
+            scrollTouchProbe = pan
+        }
+
+        @objc private func handleTabBarTapProbe(_ tap: UITapGestureRecognizer) {
+            guard wasActive, tap.state == .ended else { return }
+            NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc private func handleScrollTouchProbe(_ pan: UIPanGestureRecognizer) {
+            guard #available(iOS 26.0, *), let tbc = tabBarController else { return }
+            // Only rebind on touch-down (.began) so we never interrupt an in-flight UIKit scroll-minimize gesture.
+            guard pan.state == .began else { return }
+            guard let hostVC = rootHostVC(), let hostView = hostVC.view, let window = hostView.window else { return }
+
+            let pt = pan.location(in: hostView)
+            var cursor = hostView.hitTest(pt, with: nil)
+            while let v = cursor, v !== hostView {
+                if let sv = v as? UIScrollView, isEligibleInnerVerticalScrollView(sv, in: window) {
+                    if needsPostPopRearm || rearmWorkItem != nil {
+                        didLeaveRootViaPush = false
+                        needsPostPopRearm = false
+                        rearmWorkItem?.cancel()
+                        rearmWorkItem = nil
+                        rearmSettleWorkItem?.cancel()
+                        rearmSettleWorkItem = nil
+                        expandWorkItem?.cancel()
+                        expandWorkItem = nil
+                        if !tbc.isTabBarHidden {
+                            hostVC.setContentScrollView(nil, for: .bottom)
+                            tbc.tabBarMinimizeBehavior = .never
+                            if !isForceExpandDock {
+                                tbc.tabBarMinimizeBehavior = .onScrollDown
+                            }
+                            hostVC.setContentScrollView(sv, for: .bottom)
+                            observeDockScrollView(sv)
+                        } else {
+                            bindToHost(sv, hostVC: hostVC, force: true)
+                        }
+                        return
+                    }
+                    let y = sv.contentOffset.y + sv.adjustedContentInset.top
+                    let scrollingDown = pan.velocity(in: hostView).y < -1 || pan.translation(in: hostView).y < -1
+                    if !tbc.isTabBarHidden,
+                       !isForceExpandDock,
+                       tbc.tabBarMinimizeBehavior == .never,
+                       expandWorkItem == nil,
+                       (y > 6 || scrollingDown) {
+                        tbc.tabBarMinimizeBehavior = .onScrollDown
+                        bindToHost(sv, hostVC: hostVC, force: true)
+                        return
+                    }
+                    bindToHost(sv, hostVC: hostVC)
+                    return
+                }
+                cursor = v.superview
+            }
+        }
+
+        @available(iOS 26.0, *)
+        private func bindToHost(_ sv: UIScrollView, hostVC: UIViewController, force: Bool = false) {
+            if hostVC.contentScrollView(for: .bottom) === sv {
+                if force {
+                    hostVC.setContentScrollView(nil, for: .bottom)
+                    hostVC.setContentScrollView(sv, for: .bottom)
+                }
+            } else {
+                hostVC.setContentScrollView(sv, for: .bottom)
+            }
+            observeDockScrollView(sv)
+        }
+
+        @available(iOS 26.0, *)
+        private func rearmMinimizeBehaviorAfterPop(hostVC: UIViewController) {
+            guard needsPostPopRearm,
+                  (navigationController?.viewControllers.count ?? 1) <= 1,
+                  navigationController?.transitionCoordinator == nil,
+                  let tbc = tabBarController,
+                  !tbc.isTabBarHidden else { return }
+
+            didLeaveRootViaPush = false
+            needsPostPopRearm = false
+            expandWorkItem?.cancel()
+            expandWorkItem = nil
+            rearmWorkItem?.cancel()
+            rearmWorkItem = nil
+            rearmSettleWorkItem?.cancel()
+            rearmSettleWorkItem = nil
+
+            hostVC.setContentScrollView(nil, for: .bottom)
+            tbc.tabBarMinimizeBehavior = .never
+            tbc.view.setNeedsLayout()
+
+            let rearm = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.rearmWorkItem = nil
+                guard self.wasActive,
+                      (self.navigationController?.viewControllers.count ?? 1) <= 1,
+                      self.navigationController?.transitionCoordinator == nil,
+                      let tbc = self.tabBarController,
+                      !tbc.isTabBarHidden else { return }
+                if !self.isForceExpandDock {
+                    tbc.tabBarMinimizeBehavior = .onScrollDown
+                }
+                self.bindInnerVerticalScrollView(force: true)
+            }
+            rearmWorkItem = rearm
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: rearm)
+
+            let settle = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.rearmSettleWorkItem = nil
+                guard self.wasActive,
+                      (self.navigationController?.viewControllers.count ?? 1) <= 1,
+                      self.navigationController?.transitionCoordinator == nil,
+                      let tbc = self.tabBarController,
+                      !tbc.isTabBarHidden,
+                      let hostVC = self.rootHostVC() else { return }
+                if !self.isForceExpandDock && tbc.tabBarMinimizeBehavior != .onScrollDown {
+                    tbc.tabBarMinimizeBehavior = .onScrollDown
+                }
+                if hostVC.contentScrollView(for: .bottom) == nil {
+                    self.bindInnerVerticalScrollView(force: true)
+                } else {
+                    self.bindInnerVerticalScrollView(force: false)
+                }
+            }
+            rearmSettleWorkItem = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: settle)
+        }
+
+        @available(iOS 26.0, *)
+        private func observeDockScrollView(_ sv: UIScrollView) {
+            if trackedDockScrollView === sv, dockOffsetObs != nil { return }
+            dockOffsetObs?.invalidate()
+            expandWorkItem?.cancel()
+            trackedDockScrollView = sv
+            let initY = sv.contentOffset.y + sv.adjustedContentInset.top
+            didScrollAwayFromTop = initY > 36
+
+            dockOffsetObs = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+                guard let self else { return }
+                let y = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+                if y > 36 {
+                    self.didScrollAwayFromTop = true
+                    self.expandWorkItem?.cancel()
+                } else if y <= 6 && self.didScrollAwayFromTop {
+                    self.didScrollAwayFromTop = false
+                    self.scheduleExpandDockAtTop()
+                }
+            }
+        }
+
+        @available(iOS 26.0, *)
+        private func scheduleExpandDockAtTop() {
+            expandWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, let tbc = self.tabBarController, !tbc.isTabBarHidden else { return }
+                // Drive expansion through SwiftUI's bound TabBarMinimizeBehavior (held for 320ms so the
+                // spring animation completes cleanly instead of coalescing into a 1-frame no-op).
+                self.onForceExpandDock?()
+                if tbc.tabBarMinimizeBehavior == .onScrollDown {
+                    tbc.tabBarMinimizeBehavior = .never
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak tbc] in
+                        if tbc?.tabBarMinimizeBehavior == .never {
+                            tbc?.tabBarMinimizeBehavior = .onScrollDown
+                        }
+                    }
+                }
+            }
+            expandWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: item)
+        }
+
+        /// Binds the active inner vertical `UIScrollView` on iOS 26+ so every root tab (Home, Category, Music, Novel, TVBox, Profile, Search)
+        /// reliably drives native `TabView.tabBarMinimizeBehavior(.onScrollDown)` even after sub-tab switches or pop transitions.
+        func bindInnerVerticalScrollView(force: Bool = false) {
+            guard #available(iOS 26.0, *), tabBarController != nil else { return }
+            installTouchProbeIfNeeded()
+            guard let hostVC = rootHostVC(), let rootView = hostVC.view, let window = rootView.window else { return }
+
+            if !force,
+               let current = hostVC.contentScrollView(for: .bottom),
+               current.isDescendant(of: rootView),
+               isEligibleInnerVerticalScrollView(current, in: window) {
+                observeDockScrollView(current)
+                return
+            }
+
+            var best: (sv: UIScrollView, depth: Int, score: Int, area: CGFloat)?
+            func scan(_ v: UIView, depth: Int) {
+                guard !v.isHidden, v.alpha > 0.01 else { return }
+                if let sv = v as? UIScrollView, isEligibleInnerVerticalScrollView(sv, in: window) {
+                    let vis = sv.convert(sv.bounds, to: window).intersection(window.bounds)
+                    let area = vis.width * vis.height
+                    var score = 0
+                    if sv.alwaysBounceVertical && !sv.alwaysBounceHorizontal { score += 4 }
+                    if sv.contentSize.height > sv.bounds.height + 1 { score += 2 }
+                    if sv.contentSize.width <= sv.bounds.width + 4 { score += 1 }
+                    if let cur = best {
+                        // Prefer deeper (inner) vertical scroll view when both are large vertical containers,
+                        // otherwise prefer higher score / larger visible area.
+                        let isInnerChild = sv.isDescendant(of: cur.sv) && vis.height >= 220
+                        let isOuterParent = cur.sv.isDescendant(of: sv) && cur.area >= 140 * 220
+                        if isInnerChild || (!isOuterParent && (score > cur.score || (score == cur.score && area > cur.area))) {
+                            best = (sv, depth, score, area)
+                        }
+                    } else {
+                        best = (sv, depth, score, area)
+                    }
+                }
+                for sub in v.subviews { scan(sub, depth: depth + 1) }
+            }
+            scan(rootView, depth: 0)
+            guard let target = best?.sv else { return }
+            bindToHost(target, hostVC: hostVC, force: force)
+        }
 
         /// Finds the primary visible vertical `UIScrollView` inside the active root tab and scrolls it to top.
         /// Works uniformly across all root tabs (Home paged sources, Category, Music, Novel, TVBox, Profile, Search)
@@ -589,7 +994,17 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         }
 
         deinit {
+            dockOffsetObs?.invalidate()
+            expandWorkItem?.cancel()
+            rearmWorkItem?.cancel()
+            rearmSettleWorkItem?.cancel()
             if let fgObserver { NotificationCenter.default.removeObserver(fgObserver) }
+            if let oldView = attachedHostView, let oldProbe = scrollTouchProbe {
+                oldView.removeGestureRecognizer(oldProbe)
+            }
+            if let oldBar = attachedTabBar, let oldTap = tabBarTapProbe {
+                oldBar.removeGestureRecognizer(oldTap)
+            }
         }
 
         private func applyNativeTabBarHidden(_ hidden: Bool, animated: Bool) {
@@ -602,6 +1017,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             let isReturningToRoot = (navigationController?.viewControllers.count ?? 1) <= 1
+            if isReturningToRoot && didLeaveRootViaPush {
+                needsPostPopRearm = true
+            }
             if let coord = navigationController?.transitionCoordinator {
                 if !coord.isInteractive && isReturningToRoot {
                     // Non-interactive pop (back button): reveal native tab bar immediately alongside the pop animation.
@@ -613,6 +1031,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
                         if !ctx.isCancelled {
                             let atRootNow = (self?.navigationController?.viewControllers.count ?? 1) <= 1
                             if atRootNow {
+                                if self?.didLeaveRootViaPush == true {
+                                    self?.needsPostPopRearm = true
+                                }
                                 self?.applyNativeTabBarHidden(false, animated: true)
                                 self?.onAtRootChange?(true)
                             }
@@ -641,6 +1062,9 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            if (navigationController?.viewControllers.count ?? 1) <= 1 {
+                NotificationCenter.default.post(name: .stvDockDidExpand, object: nil)
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.syncDepth(allowHeal: true)
             }
@@ -650,6 +1074,11 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             super.viewWillDisappear(animated)
             let count = navigationController?.viewControllers.count ?? 1
             if count > 1 {
+                didLeaveRootViaPush = true
+                rearmWorkItem?.cancel()
+                rearmWorkItem = nil
+                rearmSettleWorkItem?.cancel()
+                rearmSettleWorkItem = nil
                 applyNativeTabBarHidden(true, animated: animated)
                 DispatchQueue.main.async { [weak self] in
                     self?.syncDepth(allowHeal: false)
@@ -671,6 +1100,17 @@ private struct NavRootLifecycleObserver: UIViewControllerRepresentable {
             let atRootNow = count <= 1
             if !hasTransition {
                 applyNativeTabBarHidden(!atRootNow, animated: false)
+                if atRootNow {
+                    if #available(iOS 26.0, *) {
+                        if needsPostPopRearm, let hostVC = rootHostVC() {
+                            rearmMinimizeBehaviorAfterPop(hostVC: hostVC)
+                        } else if rearmWorkItem == nil {
+                            bindInnerVerticalScrollView(force: allowHeal)
+                        }
+                    } else {
+                        bindInnerVerticalScrollView(force: allowHeal)
+                    }
+                }
             }
             onAtRootChange?(atRootNow)
             if allowHeal && RootTabNavVisibility.shouldHealStalePath(
@@ -704,6 +1144,7 @@ struct GlassTabBar: View {
                         id: item.id,
                         title: item.title,
                         symbol: item.symbol,
+                        glyph: item.glyph,
                         on: item.id == selection,
                         height: 50,
                         ns: ns,
@@ -765,6 +1206,7 @@ private struct NavBarItem: View {
     let id: Int
     let title: String
     let symbol: String
+    let glyph: YMTabGlyph?
     let on: Bool
     let height: CGFloat
     let ns: Namespace.ID
@@ -778,14 +1220,17 @@ private struct NavBarItem: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                if let glyph = YMTabGlyph(rawValue: id) {
+                if let glyph {
                     YMTabIcon(glyph: glyph, size: 21, active: on)
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 17, weight: on ? .semibold : .regular))
                         .frame(height: 21)
                 }
-                Text(title).font(.system(size: 10, weight: on ? .bold : .medium))
+                Text(title)
+                    .font(.system(size: 10, weight: on ? .bold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundStyle(on ? YMTheme.accent(scheme) : YMTheme.fg(scheme).opacity(0.72))
             .frame(maxWidth: .infinity).frame(height: height)
@@ -859,6 +1304,7 @@ struct GlassNavigationRail: View {
                         id: item.id,
                         title: item.title,
                         symbol: item.symbol,
+                        glyph: item.glyph,
                         on: item.id == selection,
                         height: 52,
                         ns: ns,
