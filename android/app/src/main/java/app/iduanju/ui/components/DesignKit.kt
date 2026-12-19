@@ -398,7 +398,7 @@ fun Modifier.ymDockSurface(
         .background(fill)
         .drawWithContent {
             drawContent()
-            val sw = 1.dp.toPx()
+            val sw = 0.75.dp.toPx()
             val innerSize = androidx.compose.ui.geometry.Size(
                 (size.width - sw).coerceAtLeast(1f),
                 (size.height - sw).coerceAtLeast(1f),
@@ -408,13 +408,7 @@ fun Modifier.ymDockSurface(
                 drawOutline(
                     outline = outline,
                     color = rim,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = sw,
-                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
-                            floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
-                        ),
-                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
                 )
             }
         }

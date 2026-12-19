@@ -360,7 +360,7 @@ struct SegmentedTabs<T: Hashable>: View {
             if visualTheme == .liquidGlass {
                 Capsule().strokeBorder(rim, lineWidth: 0.8)
             } else {
-                Capsule().strokeBorder(rim, style: StrokeStyle(lineWidth: 0.95, lineCap: .round, dash: [5, 3.5]))
+                Capsule().strokeBorder(rim, lineWidth: 0.75)
             }
         }
     }
@@ -466,7 +466,7 @@ private struct ToneChipBody<L: View>: View {
                     if on || !doodle {
                         Capsule().strokeBorder(rim, lineWidth: on ? 1.0 : 0.8)
                     } else {
-                        Capsule().strokeBorder(rim, style: StrokeStyle(lineWidth: 0.9, lineCap: .round, dash: [4.5, 3.5]))
+                        Capsule().strokeBorder(rim, lineWidth: 0.75)
                     }
                 }
             }
@@ -573,7 +573,7 @@ struct CapsuleLabel: View {
         if onGlass {
             label
                 .background(Capsule().fill(STVTheme.glass))
-                .overlay(Capsule().strokeBorder(STVTheme.hairline, style: StrokeStyle(lineWidth: 0.9, lineCap: .round, dash: [5, 3.5])))
+                .overlay(Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.75))
         } else {
             label.ymControlSurface(Capsule(style: .continuous), floating: true)
         }
@@ -770,7 +770,7 @@ struct DSBarLabel: View {
                     if systemName != nil {
                         Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.8)
                     } else {
-                        Capsule().strokeBorder(STVTheme.hairline, style: StrokeStyle(lineWidth: 0.9, lineCap: .round, dash: [5, 3.5]))
+                        Capsule().strokeBorder(STVTheme.hairline, lineWidth: 0.75)
                     }
                 }
         } else {
@@ -913,7 +913,7 @@ struct DSHeroTag: View {
         .foregroundStyle(STVTheme.accent)
         .padding(.horizontal, 9).frame(height: 24)
         .background(STVTheme.bg.opacity(0.84), in: Capsule())
-        .overlay(Capsule().strokeBorder(STVTheme.accent.opacity(0.45), style: StrokeStyle(lineWidth: 0.9, lineCap: .round, dash: [3.5, 2.5])))
+        .overlay(Capsule().strokeBorder(STVTheme.accent.opacity(0.45), lineWidth: 0.75))
     }
 }
 
