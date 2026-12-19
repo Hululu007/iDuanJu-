@@ -146,11 +146,11 @@ object CodaConcentric {
 object CodaTheme {
     val dark: Boolean @Composable get() = IdjThemeColors.dark
 
-    val accent: Color @Composable get() = if (dark) Color(0xFFC8F542) else Color(0xFF4F6B00)
+    val accent: Color @Composable get() = IdjThemeColors.accent
     val accentDeep: Color @Composable get() = if (dark) Color(0xFF73B81F) else Color(0xFF385200)
-    val heart: Color = Color(0xFFFF5FA8)
+    val heart: Color @Composable get() = IdjThemeColors.favorite
 
-    val onAccent: Color @Composable get() = if (dark) Color(0xFF0A0A0D) else Color.White
+    val onAccent: Color @Composable get() = IdjThemeColors.onAccent
 
     @Composable
     fun accentGradient(): Brush = Brush.linearGradient(
@@ -169,29 +169,29 @@ object CodaTheme {
     val heartMixPalette: List<Color> = listOf(0xFF5FA8L, 0xFF9AC7L, 0xB81D66L, 0xFF7EB6L).map(::rgb)
     val oceanMixPalette: List<Color> = listOf(0x00A8E8L, 0x5CE1E6L, 0x0A4B78L, 0x48CAE4L).map(::rgb)
 
-    val canvas: Color @Composable get() = if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F5F1)
-    val groupedCanvas: Color @Composable get() = if (dark) Color(0xFF0E0E11) else Color(0xFFF0EFEA)
-    val surface: Color @Composable get() = if (dark) Color(0xFF141418) else Color.White
-    val sidebarSurface: Color @Composable get() = if (dark) Color(0xFF141418) else Color(0xFFF2F1EC)
-    val selectionTint: Color @Composable get() = if (dark) Color(0x24C8F542) else Color(0x1A4F6B00)
-    val fg: Color @Composable get() = if (dark) Color(0xFFF4F4F6) else Color(0xFF141416)
-    val secondary: Color @Composable get() = if (dark) Color.White.copy(alpha = 0.60f) else Color.Black.copy(alpha = 0.52f)
-    val tertiary: Color @Composable get() = if (dark) Color.White.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.34f)
-    val fill: Color @Composable get() = if (dark) Color.White.copy(alpha = 0.085f) else Color.Black.copy(alpha = 0.055f)
-    val subtleFill: Color @Composable get() = if (dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.032f)
-    val divider: Color @Composable get() = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.075f)
-    val primaryCTA: Color @Composable get() = if (dark) Color(0xFFC8F542) else Color(0xFF141416)
-    val onPrimaryCTA: Color @Composable get() = if (dark) Color(0xFF0A0A0D) else Color.White
+    val canvas: Color @Composable get() = IdjThemeColors.bg
+    val groupedCanvas: Color @Composable get() = IdjThemeColors.chrome
+    val surface: Color @Composable get() = IdjThemeColors.surface
+    val sidebarSurface: Color @Composable get() = IdjThemeColors.chrome
+    val selectionTint: Color @Composable get() = IdjThemeColors.accentSoft
+    val fg: Color @Composable get() = IdjThemeColors.text
+    val secondary: Color @Composable get() = IdjThemeColors.secondary
+    val tertiary: Color @Composable get() = IdjThemeColors.tertiary
+    val fill: Color @Composable get() = IdjThemeColors.surface
+    val subtleFill: Color @Composable get() = IdjThemeColors.glass
+    val divider: Color @Composable get() = IdjThemeColors.hairline
+    val primaryCTA: Color @Composable get() = IdjThemeColors.accent
+    val onPrimaryCTA: Color @Composable get() = IdjThemeColors.onAccent
 
     object Radius {
-        val rowArt: Dp = 10.dp
-        val smallCard: Dp = 14.dp
-        val shelfCover: Dp = 18.dp
-        val tile: Dp = 16.dp
-        val panel: Dp = CodaConcentric.outer(inner = tile, inset = 12.dp) // 28dp = 16 + 12
-        val featured: Dp = CodaConcentric.outerForCircle(diameter = 32.dp, inset = 10.dp) // 26dp = 16 + 10
-        val sidebar: Dp = 24.dp
-        val iPadBar: Dp = CodaConcentric.outer(inner = 12.dp, inset = 10.dp) // 22dp = 12 + 10
+        val rowArt: Dp = 4.dp
+        val smallCard: Dp = 6.dp
+        val shelfCover: Dp = 6.dp
+        val tile: Dp = 8.dp
+        val panel: Dp = CodaConcentric.outer(inner = tile, inset = 10.dp)
+        val featured: Dp = 10.dp
+        val sidebar: Dp = 14.dp
+        val iPadBar: Dp = 14.dp
     }
 
     fun rgb(hex: Long): Color = Color(

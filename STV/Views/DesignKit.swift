@@ -113,17 +113,10 @@ private struct DSCardGround: ViewModifier {
                 shape.fill(STVTheme.card)
             }
             if !onGlass || contrast == .increased {
-                if visualTheme == .liquidGlass {
-                    shape.strokeBorder(
-                        contrast == .increased ? STVTheme.secondary.opacity(0.5) : STVTheme.cardBorder,
-                        lineWidth: 0.8
-                    )
-                } else {
-                    shape.strokeBorder(
-                        contrast == .increased ? STVTheme.secondary.opacity(0.5) : STVTheme.cardBorder,
-                        style: StrokeStyle(lineWidth: 1.05, lineCap: .round, dash: [6, 4])
-                    )
-                }
+                shape.strokeBorder(
+                    contrast == .increased ? STVTheme.secondary.opacity(0.5) : STVTheme.cardBorder,
+                    lineWidth: 0.75
+                )
             }
         }
     }
@@ -1022,7 +1015,7 @@ struct PosterRankNumeral: View {
 struct PosterArt: View {
     let series: HGSeries
     var rank: Int? = nil
-    var corner: CGFloat = 12
+    var corner: CGFloat = 4
     var showEpisodes = true
     var body: some View {
         Color.clear
