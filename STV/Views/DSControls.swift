@@ -499,10 +499,7 @@ struct SearchField: View {
                 content
                     .background(STVTheme.glass, in: Capsule())
                     .overlay {
-                        Capsule().strokeBorder(
-                            STVTheme.glassBorder,
-                            style: StrokeStyle(lineWidth: 0.95, lineCap: .round, dash: [5.5, 3.8])
-                        )
+                        Capsule().strokeBorder(STVTheme.glassBorder, lineWidth: 0.75)
                     }
             }
         }

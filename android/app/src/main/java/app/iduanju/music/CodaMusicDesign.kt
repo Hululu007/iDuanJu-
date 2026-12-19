@@ -975,7 +975,7 @@ fun CodaFluidNowPlayingBackdrop(
         label = "fluidLyricsDim",
     )
 
-    Box(modifier.fillMaxSize().background(Color(0xFF0E0E13))) {
+    Box(modifier.fillMaxSize().background(IdjThemeColors.chrome)) {
         if (coverURL.isNotBlank()) {
             CodaBlurredCover(
                 url = coverURL,

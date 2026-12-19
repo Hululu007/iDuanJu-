@@ -106,10 +106,7 @@ fun YMDashedCard(
                     topLeft = Offset(1f, 1f),
                     size = Size(size.width - 2f, size.height - 2f),
                     cornerRadius = CornerRadius(r, r),
-                    style = Stroke(
-                        width = 1.2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 6f), 0f),
-                    ),
+                    style = Stroke(width = 0.75.dp.toPx()),
                 )
             },
     ) {
@@ -398,9 +395,9 @@ fun YMDoodleCoverHalo(coverURL: String, isPlaying: Boolean, size: Dp = 250.dp, c
         ) {
             val r = (size.toPx() / 2f) + 10.dp.toPx()
             drawCircle(
-                color = YMColors.Lime.copy(alpha = 0.35f),
+                color = YMColors.Lime.copy(alpha = 0.32f),
                 radius = r,
-                style = Stroke(width = 1.6.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f))),
+                style = Stroke(width = 1.2.dp.toPx()),
             )
             drawCircle(
                 color = YMColors.Pink.copy(alpha = 0.7f),
